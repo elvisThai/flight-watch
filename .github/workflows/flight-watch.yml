@@ -1,0 +1,51 @@
+name: flight-watch
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flight-watch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The branch tip, not the triggering commit, so a queued run sees the latest prices.
+          ref: ${{ github.ref_name }}
+
+      - name: Check the price
+        env:
+          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          ORIGIN: ${{ vars.ORIGIN }}
+          DESTINATION: ${{ vars.DESTINATION }}
+          OUTBOUND_DATE: ${{ vars.OUTBOUND_DATE }}
+          RETURN_DATE: ${{ vars.RETURN_DATE }}
+          TARGET_PRICE: ${{ vars.TARGET_PRICE }}
+          CURRENCY: ${{ vars.CURRENCY }}
+          PAGE_URL: ${{ vars.PAGE_URL }}
+        run: python3 flight_watch.py
+
+      - name: Save the price history
+        # Also after a failed alert, because that price is still recorded.
+        if: ${{ !cancelled() }}
+        run: |
+          git add data/prices.csv
+          if git diff --cached --quiet; then
+            echo "No new price to save."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Record flight price"
+          git pull --rebase
+          git push

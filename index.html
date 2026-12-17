@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>flight-watch</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>✈️</text></svg>">
+<script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.5.0/dist/chart.umd.min.js"
+  integrity="sha384-XcdcwHqIPULERb2yDEM4R0XaQKU3YnDsrTmjACBZyfdVVqjh6xQ4/DCMd7XLcA6Y" crossorigin="anonymous"></script>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --price: #257de0; --alert: #f47230;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --price: #338ced; --alert: #e76624;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 40px; }
+  h1 { font-size: 1.6rem; line-height: 1.2; margin: 0; }
+  .dates { color: var(--ink-2); margin: 4px 0 20px; }
+  dl { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px; margin: 0 0 20px; }
+  dt, .note { color: var(--ink-2); font-size: .875rem; }
+  dd { margin: 0; }
+  .value { font-size: 1.25rem; font-weight: 600; }
+  .current .value { font-size: 2.25rem; line-height: 1.15; }
+  .current { grid-column: 1 / -1; }
+  .card { background: var(--surface); border: 1px solid var(--grid); border-radius: 10px; padding: 14px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: .875rem; color: var(--ink-2); margin-bottom: 10px; }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .key { width: 18px; border-top: 2px solid var(--price); }
+  .key.target { border-top: 2px dashed var(--ink-2); }
+  .key.alert { width: 10px; height: 10px; border: 0; background: var(--alert); transform: rotate(45deg); }
+  .plot { position: relative; height: clamp(260px, 48vh, 400px); }
+  details { margin-top: 18px; }
+  summary { cursor: pointer; padding: 6px 0; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: .875rem; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  th { color: var(--ink-2); font-weight: 500; }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; }
+  [hidden] { display: none !important; }
+  @media (min-width: 640px) {
+    main { padding-top: 40px; }
+    dl { grid-template-columns: 1.3fr 1fr 1.3fr; align-items: end; }
+    .current { grid-column: auto; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="route">Flight price</h1>
+  <p class="dates" id="dates" role="status">Loading prices…</p>
+  <div id="content" hidden>
+    <dl>
+      <div class="current"><dt>Current price</dt><dd><div class="value" id="current"></div><div class="note" id="versus"></div></dd></div>
+      <div><dt>Lowest seen</dt><dd><div class="value" id="lowest"></div><div class="note" id="lowest-when"></div></dd></div>
+      <div><dt>Last checked</dt><dd><div class="value" id="checked"></div><div class="note" id="checked-when"></div></dd></div>
+    </dl>
+    <div class="card">
+      <div class="legend">
+        <span><i class="key"></i>Price</span>
+        <span><i class="key alert"></i>Alert sent</span>
+        <span><i class="key target"></i><b id="target" style="font-weight:inherit"></b></span>
+      </div>
+      <div class="plot"><canvas id="chart" role="img"></canvas></div>
+    </div>
+    <details>
+      <summary>Show recent checks</summary>
+      <div class="scroll"><table>
+        <thead><tr><th>Checked</th><th>Price</th><th>Target</th><th>Alert</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table></div>
+    </details>
+  </div>
+</main>
+<script>
+const CSV_PATH = 'data/prices.csv';
+const $ = id => document.getElementById(id);
+
+// Commits made by the workflow don't rebuild GitHub Pages, so the published CSV
+// can be out of date. On github.io, read the repo's latest copy first.
+function csvSources() {
+  const host = location.hostname.toLowerCase();
+  if (!host.endsWith('.github.io')) return [CSV_PATH];
+  const owner = host.slice(0, -'.github.io'.length);
+  const first = location.pathname.split('/').filter(Boolean)[0];
+  const repo = first && !first.endsWith('.html') ? first : host;
+  return [`https://raw.githubusercontent.com/${owner}/${repo}/HEAD/${CSV_PATH}`, CSV_PATH];
+}
+
+async function loadCsv() {
+  for (const url of csvSources()) {
+    try {
+      const response = await fetch(`${url}?t=${Date.now()}`, { cache: 'no-store' });
+      if (response.ok) return await response.text();
+    } catch { /* try the next source */ }
+  }
+  throw new Error('no CSV');
+}
+
+function parseCsv(text) {
+  const split = line => [...line.matchAll(/(?:^|,)(?:"((?:[^"]|"")*)"|([^,]*))/g)]
+    .map(m => m[1] !== undefined ? m[1].replace(/""/g, '"') : m[2]);
+  const [head, ...lines] = text.trim().split(/\r?\n/);
+  const names = split(head);
+  return lines.filter(Boolean)
+    .map(line => Object.fromEntries(split(line).map((v, i) => [names[i], v])))
+    .map(r => ({ ...r, time: Date.parse(r.checked_at), price: Number(r.price),
+                 target: Number(r.target), alerted: r.alerted === 'true' }))
+    .filter(r => Number.isFinite(r.time) && r.price > 0);
+}
+
+function money(value, currency) {
+  const digits = Number.isInteger(value) ? 0 : 2;
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency,
+      minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
+  } catch { return `${currency} ${value}`; }
+}
+const flightDay = s => new Date(`${s}T00:00`).toLocaleDateString(undefined,
+  { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+const moment = t => new Date(t).toLocaleString(undefined,
+  { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+function ago(time) {
+  const minutes = Math.max(0, Math.round((Date.now() - time) / 60000));
+  if (minutes < 1) return 'Just now';
+  const [n, unit] = minutes < 60 ? [minutes, 'minute']
+    : minutes < 2880 ? [Math.round(minutes / 60), 'hour'] : [Math.round(minutes / 1440), 'day'];
+  return `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+}
+
+function showSummary(rows) {
+  const now = rows[rows.length - 1];
+  const low = rows.reduce((a, b) => b.price < a.price ? b : a);
+  const cash = v => money(v, now.currency);
+  const route = `${now.origin} to ${now.destination}`;
+  const gap = now.target - now.price;
+  document.title = `${cash(now.price)}, ${route}`;
+  $('route').textContent = route;
+  $('dates').textContent = now.return_date
+    ? `${flightDay(now.outbound_date)} to ${flightDay(now.return_date)}, round trip`
+    : `${flightDay(now.outbound_date)}, one way`;
+  $('current').textContent = cash(now.price);
+  $('versus').textContent = gap > 0 ? `${cash(gap)} below target`
+    : gap < 0 ? `${cash(-gap)} above target` : 'At target';
+  $('lowest').textContent = cash(low.price);
+  $('lowest-when').textContent = moment(low.time);
+  $('checked').textContent = ago(now.time);
+  $('checked-when').textContent = moment(now.time);
+  $('target').textContent = `Target ${cash(now.target)}`;
+  $('chart').setAttribute('aria-label',
+    `Line chart of ${rows.length} price checks. Current ${cash(now.price)}, lowest ${cash(low.price)}, target ${cash(now.target)}.`);
+  for (const r of rows.slice(-50).reverse()) {
+    const tr = document.createElement('tr');
+    for (const text of [moment(r.time), cash(r.price), cash(r.target), r.alerted ? 'Sent' : '–']) {
+      tr.appendChild(document.createElement('td')).textContent = text;
+    }
+    $('rows').appendChild(tr);
+  }
+  $('content').hidden = false;
+}
+
+// Ticks on local midnights (or whole hours for a short history), thinned to fit.
+function timeTicks(min, max, count) {
+  const hours = (max - min) / 36e5;
+  const step = hours > 48 ? Math.ceil(hours / 24 / count) * 24
+    : [1, 2, 3, 6, 12, 24].find(s => hours / s <= count) || 24;
+  const d = new Date(min);
+  d.setHours(0, 0, 0, 0);
+  const ticks = [];
+  while (d.getTime() <= max) {
+    if (d.getTime() >= min) ticks.push({ value: d.getTime() });
+    if (step >= 24) d.setDate(d.getDate() + step / 24); else d.setHours(d.getHours() + step);
+  }
+  return ticks;
+}
+
+let chart;
+function drawChart(rows) {
+  if (!window.Chart) {
+    $('chart').parentElement.textContent = 'The chart could not load. Recent checks are listed below.';
+    return;
+  }
+  const css = getComputedStyle(document.documentElement);
+  const color = name => css.getPropertyValue(`--${name}`).trim();
+  const currency = rows[rows.length - 1].currency;
+  const first = rows[0].time, last = rows[rows.length - 1].time;
+  const pad = Math.max((last - first) * 0.02, 36e5);
+  const dots = rows.length <= 60 ? 4 : 0;
+  const pick = (yes, no) => rows.map(r => r.alerted ? yes : no);
+  const target = rows.map(r => ({ x: r.time, y: r.target }));
+  target.unshift({ x: first - pad, y: rows[0].target });
+  target.push({ x: last + pad, y: rows[rows.length - 1].target });
+
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  if (chart) chart.destroy();
+  chart = new Chart($('chart'), {
+    type: 'line',
+    data: { datasets: [
+      { data: rows.map(r => ({ x: r.time, y: r.price })), borderColor: color('price'), borderWidth: 2,
+        borderJoinStyle: 'round', borderCapStyle: 'round',
+        pointStyle: pick('rectRot', 'circle'), pointRadius: pick(8, dots), pointHoverRadius: pick(10, 6),
+        pointBackgroundColor: pick(color('alert'), color('price')),
+        pointBorderColor: color('surface'), pointBorderWidth: 2, pointHoverBorderColor: color('surface') },
+      { data: target, borderColor: color('ink-2'), borderWidth: 1.5, borderDash: [6, 4],
+        stepped: true, pointRadius: 0, pointHoverRadius: 0, pointHitRadius: 0 },
+    ] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      animation: matchMedia('(prefers-reduced-motion: reduce)').matches ? false : { duration: 300 },
+      interaction: { mode: 'nearest', axis: 'x', intersect: false },
+      scales: {
+        x: { type: 'linear', min: first - pad, max: last + pad,
+          afterBuildTicks: axis => { axis.ticks = timeTicks(axis.min, axis.max, axis.width < 500 ? 4 : 7); },
+          grid: { display: false }, border: { color: color('axis') },
+          ticks: { color: color('ink-2'), maxRotation: 0, autoSkip: false,
+            callback: value => {
+              const d = new Date(value);
+              return d.getHours() ? d.toLocaleTimeString(undefined, { hour: 'numeric' })
+                : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+            } } },
+        y: { grace: '8%', grid: { color: color('grid') }, border: { display: false },
+          ticks: { color: color('ink-2'), maxTicksLimit: 6, callback: value => money(value, currency) } },
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          filter: item => item.datasetIndex === 0, displayColors: false,
+          backgroundColor: color('ink'), titleColor: color('surface'), bodyColor: color('surface'),
+          callbacks: {
+            title: items => items.length ? moment(items[0].parsed.x) : '',
+            label: item => {
+              const r = rows[item.dataIndex];
+              return [`Price ${money(r.price, currency)}`, `Target ${money(r.target, currency)}`,
+                ...(r.alerted ? ['Alert sent'] : [])];
+            },
+          } },
+      },
+    },
+  });
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  let all;
+  try {
+    all = parseCsv(await loadCsv());
+  } catch {
+    $('dates').textContent = 'The price history could not be loaded. Check your connection and reload.';
+    return;
+  }
+  if (!all.length) {
+    $('dates').textContent = 'No prices yet. The chart appears after the first check.';
+    return;
+  }
+  // The CSV can hold earlier searches too; show only the latest route and dates.
+  const now = all[all.length - 1];
+  const keys = ['origin', 'destination', 'outbound_date', 'return_date', 'currency'];
+  const rows = all.filter(r => keys.every(k => r[k] === now[k])).sort((a, b) => a.time - b.time);
+  showSummary(rows);
+  drawChart(rows);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => drawChart(rows));
+});
+</script>
+</body>
+</html>
