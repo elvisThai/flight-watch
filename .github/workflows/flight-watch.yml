@@ -26,6 +26,9 @@ jobs:
         env:
           SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
+          EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
           ORIGIN: ${{ vars.ORIGIN }}
           DESTINATION: ${{ vars.DESTINATION }}
           OUTBOUND_DATE: ${{ vars.OUTBOUND_DATE }}

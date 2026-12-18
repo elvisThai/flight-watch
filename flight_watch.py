@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""Check one flight route's price on Google Flights and alert via ntfy when it drops."""
+"""Check one flight route's price on Google Flights and alert by email or ntfy when it drops."""
 
 import csv
 import json
 import math
 import os
+import smtplib
+import ssl
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timezone
+from email.message import EmailMessage
 from pathlib import Path
 
 SERPAPI_URL = "https://serpapi.com/search.json"
 FIELDS = ["checked_at", "origin", "destination", "outbound_date", "return_date",
           "currency", "price", "alerted", "target"]
-REQUIRED = ["SERPAPI_KEY", "NTFY_TOPIC", "ORIGIN", "DESTINATION", "OUTBOUND_DATE", "TARGET_PRICE"]
+REQUIRED = ["SERPAPI_KEY", "ORIGIN", "DESTINATION", "OUTBOUND_DATE", "TARGET_PRICE"]
 TIMEOUT = 60
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = 465
 
 
 class FlightWatchError(Exception):
@@ -30,6 +35,14 @@ def load_config(env):
     missing = [name for name in REQUIRED if not get(name)]
     if missing:
         raise FlightWatchError("Missing required settings: " + ", ".join(missing))
+
+    email_from = get("EMAIL_ADDRESS")
+    email_password = "".join(get("EMAIL_APP_PASSWORD").split())  # Gmail shows it with spaces
+    if bool(email_from) != bool(email_password):
+        raise FlightWatchError("Set both EMAIL_ADDRESS and EMAIL_APP_PASSWORD, or neither")
+    if not email_from and not get("NTFY_TOPIC"):
+        raise FlightWatchError("Set EMAIL_ADDRESS and EMAIL_APP_PASSWORD, or NTFY_TOPIC, "
+                               "so alerts have somewhere to go")
 
     try:
         target = float(get("TARGET_PRICE"))
@@ -52,6 +65,9 @@ def load_config(env):
     return {
         "api_key": get("SERPAPI_KEY"),
         "topic": get("NTFY_TOPIC"),
+        "email_from": email_from,
+        "email_password": email_password,
+        "email_to": [a.strip() for a in get("EMAIL_TO", email_from).split(",") if a.strip()],
         "origin": get("ORIGIN"),
         "destination": get("DESTINATION"),
         "outbound_date": get("OUTBOUND_DATE"),
@@ -158,23 +174,52 @@ def append_row(config, price, alerted):
         })
 
 
-def send_alert(config, price):
-    topic = config["topic"]
-    if not topic.startswith(("https://", "http://")):
-        topic = "https://ntfy.sh/" + urllib.parse.quote(topic, safe="")
+def alert_text(config, price):
+    """Title and body shared by every alert channel."""
     dates = config["outbound_date"]
     dates += f" to {config['return_date']}" if config["return_date"] else " (one way)"
     route = f"{config['origin']} to {config['destination']}"
+    title = f"{route}: {config['currency']} {price:,.12g}"
+    body = (f"{route}, {dates}\nNow {config['currency']} {price:,.12g}, "
+            f"below your target of {config['currency']} {config['target']:,.12g}.")
+    return title, body
+
+
+def send_email(config, price):
+    title, body = alert_text(config, price)
+    if config["page_url"]:
+        body += f"\n\nPrice history: {config['page_url']}"
+    message = EmailMessage()
+    message["Subject"] = f"Price drop: {title}"
+    message["From"] = config["email_from"]
+    message["To"] = ", ".join(config["email_to"])
+    message.set_content(body)
+    try:
+        # Never include the password or addresses in errors: the GitHub log is public.
+        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=TIMEOUT,
+                              context=ssl.create_default_context()) as server:
+            server.login(config["email_from"], config["email_password"])
+            server.send_message(message)
+    except smtplib.SMTPAuthenticationError:
+        raise FlightWatchError("Gmail rejected the login. Check EMAIL_ADDRESS and that "
+                               "EMAIL_APP_PASSWORD is an app password") from None
+    except (smtplib.SMTPException, OSError) as error:
+        raise FlightWatchError(f"Could not send the email ({type(error).__name__})") from None
+
+
+def send_ntfy(config, price):
+    topic = config["topic"]
+    if not topic.startswith(("https://", "http://")):
+        topic = "https://ntfy.sh/" + urllib.parse.quote(topic, safe="")
+    title, body = alert_text(config, price)
     headers = {
-        "Title": f"{route}: {config['currency']} {price:,.12g}",
+        "Title": title,
         "Priority": "high",
         "Tags": "airplane",
         "User-Agent": "flight-watch",
     }
     if config["page_url"]:
         headers["Click"] = config["page_url"]
-    body = (f"{route}, {dates}\nNow {config['currency']} {price:,.12g}, "
-            f"below your target of {config['currency']} {config['target']:,.12g}.")
     try:
         # Never include the topic in errors: anyone who knows it can read the alerts.
         request = urllib.request.Request(topic, data=body.encode("utf-8"),
@@ -192,20 +237,25 @@ def run(env):
     price = lowest_price(fetch_results(config))
     alert = should_alert(price, config["target"], last_alerted_price(config))
 
-    failure = None
+    sent, failures = 0, []
     if alert:
-        try:
-            send_alert(config, price)
-        except FlightWatchError as error:
-            failure = error
+        channels = [send_email] if config["email_from"] else []
+        channels += [send_ntfy] if config["topic"] else []
+        for send in channels:
+            try:
+                send(config, price)
+                sent += 1
+            except FlightWatchError as error:
+                failures.append(str(error))
 
-    # A failed alert is saved as not alerted, so the next run tries again.
-    append_row(config, price, alert and failure is None)
-    outcome = "alert failed" if failure else "alert sent" if alert else "no alert"
+    # Saved as alerted if any channel got through. If none did, the next run tries again.
+    append_row(config, price, sent > 0)
+    outcome = ("no alert" if not alert else "alert failed" if not sent
+               else "alert partly sent" if failures else "alert sent")
     print(f"{config['origin']} to {config['destination']}: "
           f"{config['currency']} {price:,.12g} ({outcome})")
-    if failure:
-        raise failure
+    if failures:
+        raise FlightWatchError("; ".join(failures))
 
 
 def main():
