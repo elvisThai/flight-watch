@@ -65,7 +65,7 @@
     <dl>
       <div class="current"><dt id="current-label">Current price</dt><dd><div class="value" id="current"></div><div class="note" id="versus"></div></dd></div>
       <div><dt>Lowest seen</dt><dd><div class="value" id="lowest"></div><div class="note" id="lowest-when"></div></dd></div>
-      <div><dt>Last checked</dt><dd><div class="value" id="checked"></div><div class="note" id="checked-when"></div></dd></div>
+      <div><dt>Last checked</dt><dd><div class="value" id="checked"></div><div class="note" id="checked-when"></div><div class="note" id="next-check"></div></dd></div>
     </dl>
     <div class="card">
       <div class="legend" id="legend">
@@ -85,6 +85,8 @@
 </main>
 <script>
 const CSV_PATH = 'data/prices.csv';
+// Must match the cron schedule in .github/workflows/flight-watch.yml ("17 */12 * * *").
+const SCHEDULE_UTC = { hours: [0, 12], minute: 17 };
 const $ = id => document.getElementById(id);
 
 async function loadCsv() {
@@ -131,6 +133,25 @@ function ago(time) {
   return `${n} ${unit}${n === 1 ? '' : 's'} ago`;
 }
 
+// The next scheduled check after now. GitHub often starts scheduled runs a little late.
+function nextCheck(now = new Date()) {
+  for (let day = 0; day < 2; day++) {
+    for (const hour of SCHEDULE_UTC.hours) {
+      const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(),
+        now.getUTCDate() + day, hour, SCHEDULE_UTC.minute));
+      if (t > now) return t;
+    }
+  }
+}
+
+function showTimes(newest) {
+  const next = nextCheck();
+  const today = new Date().toDateString() === next.toDateString();
+  const time = next.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  $('checked').textContent = ago(newest.time);
+  $('next-check').textContent = `Next check around ${today ? '' : 'tomorrow '}${time}`;
+}
+
 function showSummary(rows, pairs) {
   const latest = pairs.map(p => p.rows[p.rows.length - 1]);
   const now = latest.reduce((a, b) => b.price < a.price ? b : a);
@@ -152,7 +173,8 @@ function showSummary(rows, pairs) {
     ? `${cash(gap)} below target` : gap < 0 ? `${cash(-gap)} above target` : 'At target');
   $('lowest').textContent = cash(low.price);
   $('lowest-when').textContent = (pairs.length > 1 ? `${pairName(low)}, ` : '') + `on ${moment(low.time)}`;
-  $('checked').textContent = ago(newest.time);
+  showTimes(newest);
+  setInterval(() => showTimes(newest), 60e3);
   $('checked-when').textContent = moment(newest.time);
   $('target').textContent = `Target ${cash(now.target)}`;
   pairs.forEach((p, i) => {
