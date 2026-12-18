@@ -164,7 +164,7 @@ class FlightWatchTest(unittest.TestCase):
         answers = [none, none, {"best_flights": [{"price": 430}]}]
         self.results = lambda q: answers.pop(0)
         self.check()
-        self.assertEqual(len(self.searches), 3)
+        self.assertEqual([q.get("no_cache") for q in self.searches], [None, "true", "true"])
         self.assertEqual(self.sleep.call_args_list, [mock.call(10), mock.call(10)])
         self.assertEqual(self.alerted(), ["430"])
 

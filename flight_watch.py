@@ -23,6 +23,7 @@ FIELDS = ["checked_at", "origin", "destination", "outbound_date", "return_date",
 REQUIRED = ["SERPAPI_KEY", "NTFY_TOPIC", "ORIGIN", "DESTINATION", "OUTBOUND_DATE", "TARGET_PRICE"]
 TIMEOUT = 60
 # Google Flights sometimes returns nothing for a search that works moments later.
+# SerpApi keeps a search's answer for an hour, so retries ask it for a fresh search.
 NO_RESULTS = "hasn't returned any results"
 RETRIES = 2
 RETRY_DELAY = 10  # seconds
@@ -113,14 +114,14 @@ class NoResults(FlightWatchError):
 def fetch_results(config):
     for attempt in range(RETRIES + 1):
         try:
-            return fetch_once(config)
+            return fetch_once(config, fresh=attempt > 0)
         except NoResults:
             if attempt == RETRIES:
                 raise
             time.sleep(RETRY_DELAY)
 
 
-def fetch_once(config):
+def fetch_once(config, fresh=False):
     params = {
         "engine": "google_flights",
         "departure_id": config["origin"],
@@ -133,6 +134,8 @@ def fetch_once(config):
     }
     if config["return_date"]:
         params["return_date"] = config["return_date"]
+    if fresh:
+        params["no_cache"] = "true"
 
     try:
         with urllib.request.urlopen(f"{SERPAPI_URL}?{urllib.parse.urlencode(params)}",
