@@ -30,6 +30,8 @@ class FlightWatchTest(unittest.TestCase):
         patcher = mock.patch("urllib.request.urlopen", self.fake_urlopen)
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.sleep = mock.patch("time.sleep").start()
+        self.addCleanup(mock.patch.stopall)
 
     def fake_urlopen(self, request, timeout=None):
         if isinstance(request, str):
@@ -156,6 +158,28 @@ class FlightWatchTest(unittest.TestCase):
             self.check(OUTBOUND_DATE="2027-04-30,2027-05-01", RETURN_DATE="2027-05-08")
         self.assertEqual([r["outbound_date"] for r in self.rows()], ["2027-05-01"])
         self.assertEqual(len(self.alerts), 1)
+
+    def test_retries_when_google_returns_no_results(self):
+        none = {"error": "Google Flights hasn't returned any results for this query."}
+        answers = [none, none, {"best_flights": [{"price": 430}]}]
+        self.results = lambda q: answers.pop(0)
+        self.check()
+        self.assertEqual(len(self.searches), 3)
+        self.assertEqual(self.sleep.call_args_list, [mock.call(10), mock.call(10)])
+        self.assertEqual(self.alerted(), ["430"])
+
+    def test_gives_up_after_two_retries(self):
+        self.results = {"error": "Google Flights hasn't returned any results for this query."}
+        with self.assertRaisesRegex(flight_watch.FlightWatchError, "hasn't returned any results"):
+            self.check()
+        self.assertEqual(len(self.searches), 3)
+        self.assertFalse(self.csv_path.exists())
+
+    def test_other_errors_are_not_retried(self):
+        self.results = {"error": "Invalid API key."}
+        with self.assertRaises(flight_watch.FlightWatchError):
+            self.check()
+        self.assertEqual(len(self.searches), 1)
 
     def test_skips_returns_before_departure(self):
         self.check(500, OUTBOUND_DATE="2027-05-01,2027-05-10", RETURN_DATE="2027-05-08")

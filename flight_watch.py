@@ -10,6 +10,7 @@ import json
 import math
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +22,10 @@ FIELDS = ["checked_at", "origin", "destination", "outbound_date", "return_date",
           "currency", "price", "alerted", "target"]
 REQUIRED = ["SERPAPI_KEY", "NTFY_TOPIC", "ORIGIN", "DESTINATION", "OUTBOUND_DATE", "TARGET_PRICE"]
 TIMEOUT = 60
+# Google Flights sometimes returns nothing for a search that works moments later.
+NO_RESULTS = "hasn't returned any results"
+RETRIES = 2
+RETRY_DELAY = 10  # seconds
 
 
 class FlightWatchError(Exception):
@@ -101,7 +106,21 @@ def pages_url(repository):
     return f"https://{host}/" if repo.lower() == host else f"https://{host}/{repo}/"
 
 
+class NoResults(FlightWatchError):
+    """SerpApi's "no results" error, which is often temporary."""
+
+
 def fetch_results(config):
+    for attempt in range(RETRIES + 1):
+        try:
+            return fetch_once(config)
+        except NoResults:
+            if attempt == RETRIES:
+                raise
+            time.sleep(RETRY_DELAY)
+
+
+def fetch_once(config):
     params = {
         "engine": "google_flights",
         "departure_id": config["origin"],
@@ -133,7 +152,8 @@ def fetch_results(config):
         raise FlightWatchError("SerpApi returned an unexpected response")
     if results.get("error"):
         detail = str(results["error"]).replace(config["api_key"], "***")
-        raise FlightWatchError(f"SerpApi error: {detail}")
+        error = NoResults if NO_RESULTS in detail else FlightWatchError
+        raise error(f"SerpApi error: {detail}")
     return results
 
 
