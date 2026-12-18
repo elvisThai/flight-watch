@@ -87,25 +87,11 @@
 const CSV_PATH = 'data/prices.csv';
 const $ = id => document.getElementById(id);
 
-// Commits made by the workflow don't rebuild GitHub Pages, so the published CSV
-// can be out of date. On github.io, read the repo's latest copy first.
-function csvSources() {
-  const host = location.hostname.toLowerCase();
-  if (!host.endsWith('.github.io')) return [CSV_PATH];
-  const owner = host.slice(0, -'.github.io'.length);
-  const first = location.pathname.split('/').filter(Boolean)[0];
-  const repo = first && !first.endsWith('.html') ? first : host;
-  return [`https://raw.githubusercontent.com/${owner}/${repo}/HEAD/${CSV_PATH}`, CSV_PATH];
-}
-
 async function loadCsv() {
-  for (const url of csvSources()) {
-    try {
-      const response = await fetch(`${url}?t=${Date.now()}`, { cache: 'no-store' });
-      if (response.ok) return await response.text();
-    } catch { /* try the next source */ }
-  }
-  throw new Error('no CSV');
+  // GitHub Pages rebuilds after each saved check. The query string skips cached copies.
+  const response = await fetch(`${CSV_PATH}?t=${Date.now()}`, { cache: 'no-store' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.text();
 }
 
 function parseCsv(text) {

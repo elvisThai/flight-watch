@@ -71,9 +71,8 @@ Go to **Settings > Pages**, choose **Deploy from a branch**, then `main` and
 `/ (root)`. The page will be at `https://<your-username>.github.io/flight-watch/`
 (this one is at https://elvisthai.github.io/flight-watch/).
 
-GitHub doesn't rebuild Pages when a workflow commits with its built-in token, so
-the page reads the latest CSV straight from the repo. A new price can take about
-5 minutes to show up.
+GitHub rebuilds the site after each check saves a price, so new prices show up
+within a few minutes.
 
 ### 5. Do a test run
 
