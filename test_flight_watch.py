@@ -4,7 +4,6 @@ import contextlib
 import csv
 import io
 import json
-import smtplib
 import tempfile
 import unittest
 import urllib.error
@@ -31,31 +30,6 @@ class FlightWatchTest(unittest.TestCase):
         patcher = mock.patch("urllib.request.urlopen", self.fake_urlopen)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.emails, self.logins, self.smtp_error = [], [], None
-        patcher = mock.patch("smtplib.SMTP_SSL", self.fake_smtp)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def fake_smtp(self, host, port, timeout=None, context=None):
-        test = self
-        self.assertEqual((host, port), ("smtp.gmail.com", 465))
-
-        class Server:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def login(self, user, password):
-                if test.smtp_error:
-                    raise test.smtp_error
-                test.logins.append((user, password))
-
-            def send_message(self, message):
-                test.emails.append(message)
-
-        return Server()
 
     def fake_urlopen(self, request, timeout=None):
         if isinstance(request, str):
@@ -67,10 +41,6 @@ class FlightWatchTest(unittest.TestCase):
         self.alerts.append(request)
         return io.BytesIO(b"{}")
 
-    def email_env(self, **env):
-        return {"NTFY_TOPIC": "", "EMAIL_ADDRESS": "me@gmail.com",
-                "EMAIL_APP_PASSWORD": "abcd efgh ijkl mnop", **env}
-
     def check(self, price=None, **env):
         if price is not None:
             self.results = {"best_flights": [{"price": price}]}
@@ -78,7 +48,6 @@ class FlightWatchTest(unittest.TestCase):
             flight_watch.run({**self.env, **env})
         self.assertNotIn("secret-key", output.getvalue())
         self.assertNotIn("my-topic", output.getvalue())
-        self.assertNotIn("abcd", output.getvalue())
 
     def rows(self):
         with self.csv_path.open(newline="") as file:
@@ -159,51 +128,6 @@ class FlightWatchTest(unittest.TestCase):
         self.check(430, NTFY_TOPIC="https://ntfy.example.com/t", PAGE_URL="https://example.com/")
         self.assertEqual(self.alerts[0].full_url, "https://ntfy.example.com/t")
         self.assertEqual(self.alerts[0].get_header("Click"), "https://example.com/")
-
-    def test_email_alert(self):
-        for price in (520, 430, 440, 410):
-            self.check(price, **self.email_env())
-        self.assertEqual(self.alerted(), ["430", "410"])
-        self.assertEqual(self.alerts, [])
-        self.assertEqual(self.logins[0], ("me@gmail.com", "abcdefghijklmnop"))
-        email = self.emails[0]
-        self.assertEqual(email["Subject"], "Price drop: SFO to NRT: USD 430")
-        self.assertEqual(email["From"], "me@gmail.com")
-        self.assertEqual(email["To"], "me@gmail.com")
-        body = email.get_content()
-        self.assertIn("below your target of USD 450", body)
-        self.assertIn("https://someone.github.io/flight-watch/", body)
-
-    def test_email_to_other_addresses(self):
-        self.check(430, **self.email_env(EMAIL_TO="a@example.com, b@example.com"))
-        self.assertEqual(self.emails[0]["To"], "a@example.com, b@example.com")
-
-    def test_email_and_ntfy_together(self):
-        self.check(430, **self.email_env(NTFY_TOPIC="my-topic"))
-        self.assertEqual((len(self.emails), len(self.alerts)), (1, 1))
-
-    def test_one_channel_failing_still_counts_as_alerted(self):
-        self.ntfy_error = urllib.error.URLError("down")
-        with self.assertRaisesRegex(flight_watch.FlightWatchError, "ntfy"):
-            self.check(430, **self.email_env(NTFY_TOPIC="my-topic"))
-        self.assertEqual(self.alerted(), ["430"])
-
-    def test_gmail_login_failure_is_retried_without_leaking(self):
-        self.smtp_error = smtplib.SMTPAuthenticationError(535, b"abcdefghijklmnop me@gmail.com")
-        with self.assertRaisesRegex(flight_watch.FlightWatchError, "app password") as caught:
-            self.check(430, **self.email_env())
-        self.assertNotIn("abcd", str(caught.exception))
-        self.assertNotIn("me@gmail.com", str(caught.exception))
-        self.assertEqual(self.rows()[0]["alerted"], "false")
-        self.smtp_error = None
-        self.check(435, **self.email_env())
-        self.assertEqual(self.alerted(), ["435"])
-
-    def test_needs_somewhere_to_send_alerts(self):
-        for env in ({"NTFY_TOPIC": ""}, self.email_env(EMAIL_APP_PASSWORD="")):
-            with self.subTest(env), self.assertRaises(flight_watch.FlightWatchError):
-                self.check(430, **env)
-        self.assertEqual(self.searches, [])
 
     def test_bad_config_is_named(self):
         for name, value in (("SERPAPI_KEY", ""), ("TARGET_PRICE", "nan"),

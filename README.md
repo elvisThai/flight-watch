@@ -1,15 +1,14 @@
 # flight-watch
 
 Checks the price of one flight route every 6 hours, keeps the history in
-`data/prices.csv`, and emails you from your Gmail account when the price drops.
-It can also send phone notifications through [ntfy](https://ntfy.sh). `index.html` charts the history on GitHub Pages.
+`data/prices.csv`, and sends a phone notification through [ntfy](https://ntfy.sh)
+when the price drops. `index.html` charts the history on GitHub Pages.
 
 You get an alert only when the price is below your target **and** lower than the
 last price you were alerted about for the same route, dates and currency.
 
 > This repo is public, so anyone can see your route, dates, target and price
-> history. Keep the API key, email details and ntfy topic in
-> secrets, never in a file here.
+> history. Keep the API key and ntfy topic in secrets, never in a file here.
 
 ## Setup
 
@@ -18,21 +17,7 @@ last price you were alerted about for the same route, dates and currency.
 Sign up at [serpapi.com](https://serpapi.com) and copy your API key. Four checks a
 day use about 125 searches a month, so check that your plan covers that.
 
-### 2. Make a Gmail app password
-
-Gmail won't let a script log in with your normal password, so make an app
-password just for this:
-
-1. Turn on [2-Step Verification](https://myaccount.google.com/signinoptions/twosv)
-   for your Google account, if it isn't on already.
-2. Go to [App passwords](https://myaccount.google.com/apppasswords), name it
-   `flight-watch` and create it.
-3. Copy the 16-letter password Google shows. It appears only once.
-
-Alerts are sent from your Gmail address, to yourself unless you set `EMAIL_TO`.
-To stop it later, delete the app password on that same page.
-
-### Optional: phone notifications with ntfy
+### 2. Set up the ntfy app
 
 1. Install ntfy for [Android](https://play.google.com/store/apps/details?id=io.heckel.ntfy)
    or [iPhone](https://apps.apple.com/app/ntfy/id1625396347).
@@ -48,12 +33,7 @@ In the repo, go to **Settings > Secrets and variables > Actions**.
 | Name | Value |
 |---|---|
 | `SERPAPI_KEY` | Your SerpApi key |
-| `EMAIL_ADDRESS` | Your Gmail address |
-| `EMAIL_APP_PASSWORD` | The app password from step 2 |
-| `EMAIL_TO` | Optional: who gets the alerts, comma separated (default: `EMAIL_ADDRESS`) |
-| `NTFY_TOPIC` | Optional: your ntfy topic, or a full URL if you run your own ntfy server |
-
-You need the two email secrets, `NTFY_TOPIC`, or both.
+| `NTFY_TOPIC` | Your topic name, or a full URL if you run your own ntfy server |
 
 **Variables** tab:
 
@@ -70,9 +50,8 @@ You need the two email secrets, `NTFY_TOPIC`, or both.
 Or use the GitHub CLI from this folder:
 
 ```sh
-gh secret set SERPAPI_KEY           # each one asks for the value
-gh secret set EMAIL_ADDRESS
-gh secret set EMAIL_APP_PASSWORD
+gh secret set SERPAPI_KEY      # asks for the value
+gh secret set NTFY_TOPIC
 gh variable set ORIGIN --body SFO
 gh variable set DESTINATION --body NRT
 gh variable set OUTBOUND_DATE --body 2027-03-14
@@ -93,7 +72,7 @@ the page reads the latest CSV straight from the repo. A new price can take about
 Go to **Actions > flight-watch > Run workflow**, or run `gh workflow run flight-watch`.
 When it finishes, there should be a new row in `data/prices.csv`.
 
-To test the alert too, set `TARGET_PRICE` very high for one run. Then set it
+To test the notification too, set `TARGET_PRICE` very high for one run. Then set it
 back **and** delete that run's row from `data/prices.csv`. If you leave the row, you
 won't get another alert until the price drops below the one in it.
 
@@ -103,7 +82,7 @@ Needs Python 3.9 or later and nothing else.
 
 ```sh
 export SERPAPI_KEY=your-key
-export EMAIL_ADDRESS=you@gmail.com EMAIL_APP_PASSWORD=your-app-password
+export NTFY_TOPIC=your-topic
 export ORIGIN=SFO DESTINATION=NRT OUTBOUND_DATE=2027-03-14 TARGET_PRICE=450
 export PRICES_CSV=/tmp/prices.csv   # optional: keeps test rows out of data/prices.csv
 python3 flight_watch.py
@@ -128,5 +107,3 @@ python3 -m unittest -v
 - After your departure date, turn the workflow off under **Actions > flight-watch >
   ... > Disable workflow**. Otherwise its runs will start to fail.
 - GitHub can start scheduled runs late when it's busy.
-- If an alert fails to send, the run fails and GitHub emails you. The next run
-  tries again if the price is still low.
