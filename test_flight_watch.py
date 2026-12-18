@@ -14,6 +14,23 @@ from unittest import mock
 import flight_watch
 
 
+NO_LIMITS = {"max_minutes": None, "max_stops": None, "max_layover_minutes": None}
+
+
+def option(price, minutes, *layovers, airline="Air Canada"):
+    """A SerpApi flight option. Each layover is (airport, minutes)."""
+    stops = [code for code, _ in layovers]
+    airports = ["YYZ", *stops, "EDI"]
+    return {
+        "price": price, "total_duration": minutes,
+        "flights": [{"airline": airline, "flight_number": f"AC {800 + i}",
+                     "departure_airport": {"id": a, "time": "2027-04-30 18:30"},
+                     "arrival_airport": {"id": b, "time": "2027-05-01 07:10"}}
+                    for i, (a, b) in enumerate(zip(airports, airports[1:]))],
+        "layovers": [{"id": code, "name": code, "duration": wait} for code, wait in layovers],
+    }
+
+
 class FlightWatchTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -94,11 +111,60 @@ class FlightWatchTest(unittest.TestCase):
     def test_lowest_price_uses_all_three_sources(self):
         data = {"best_flights": [{"price": 300}, {}], "other_flights": [{"price": 200}],
                 "price_insights": {"lowest_price": 100}}
-        self.assertEqual(flight_watch.lowest_price(data), 100)
+        price = lambda: flight_watch.cheapest(data, NO_LIMITS)[0]
+        self.assertEqual(price(), 100)
         del data["price_insights"]
-        self.assertEqual(flight_watch.lowest_price(data), 200)
+        self.assertEqual(price(), 200)
         del data["other_flights"]
-        self.assertEqual(flight_watch.lowest_price(data), 300)
+        self.assertEqual(price(), 300)
+
+    def test_duration_limit_skips_long_flights(self):
+        # The 16-hour flight is cheapest, so it was being reported before.
+        self.results = {"best_flights": [option(980, 16 * 60, ("KEF", 420))],
+                        "other_flights": [option(1077, 7 * 60 + 40), option(1050, 12 * 60, ("LHR", 150))],
+                        "price_insights": {"lowest_price": 980}}
+        self.check(MAX_DURATION_HOURS="13")
+        row = self.rows()[0]
+        self.assertEqual(row["price"], "1050")
+        self.assertEqual((row["duration_min"], row["stops"], row["layovers"]), ("720", "1", "LHR 2h 30m"))
+        self.assertEqual(row["limits"], "13h max")
+        self.assertEqual(row["airline"], "Air Canada")
+        self.assertEqual(row["flight_numbers"], "AC 800, AC 801")
+        self.assertEqual((row["departs"], row["arrives"]), ("2027-04-30 18:30", "2027-05-01 07:10"))
+
+    def test_stop_and_layover_limits(self):
+        options = [option(900, 600, ("LHR", 60), ("DUB", 60)), option(950, 600, ("LHR", 400)),
+                   option(1000, 600, ("KEF", 90)), option(1100, 460)]
+        self.results = {"other_flights": options}
+        self.check(MAX_STOPS="1", MAX_LAYOVER_HOURS="2", OUTBOUND_DATE="2027-04-30")
+        self.check(MAX_STOPS="0", OUTBOUND_DATE="2027-05-01")
+        self.assertEqual([r["price"] for r in self.rows()], ["1000", "1100"])
+        self.assertEqual([r["limits"] for r in self.rows()], ["1 stop max, layovers 2h max", "nonstop"])
+
+    def test_no_flight_within_limits_is_an_error(self):
+        self.results = {"best_flights": [option(980, 16 * 60)]}
+        with self.assertRaisesRegex(flight_watch.FlightWatchError, r"No flights within your limits \(13h max\)"):
+            self.check(MAX_DURATION_HOURS="13")
+        self.assertFalse(self.csv_path.exists())
+
+    def test_alert_describes_the_flight(self):
+        self.results = {"best_flights": [option(950, 12 * 60 + 5, ("LHR", 135))]}
+        self.check(MAX_DURATION_HOURS="13", TARGET_PRICE="1000")
+        body = self.alerts[0].data.decode()
+        self.assertIn("Outbound: Air Canada AC 800, AC 801, leaves Apr 30 6:30 PM, "
+                      "lands May 1 7:10 AM, 12h 05m, 1 stop, via LHR 2h 15m.", body)
+
+    def test_old_csv_gets_the_new_columns(self):
+        self.csv_path.parent.mkdir(parents=True)
+        self.csv_path.write_text("checked_at,origin,destination,outbound_date,return_date,currency,"
+                                 "price,alerted,target\n2026-12-18T02:09:30Z,SFO,NRT,2027-03-14,,USD,"
+                                 "430,true,450\n")
+        self.results = {"best_flights": [option(420, 600)]}
+        self.check()
+        rows = self.rows()
+        self.assertEqual(list(rows[0]), flight_watch.FIELDS)
+        self.assertEqual((rows[0]["price"], rows[0]["airline"]), ("430", ""))
+        self.assertEqual((rows[1]["price"], rows[1]["alerted"]), ("420", "true"))
 
     def test_no_price_or_api_error_adds_no_row(self):
         for results in ({}, {"best_flights": [{"price": None}]}, {"error": "bad secret-key"}):
@@ -188,7 +254,9 @@ class FlightWatchTest(unittest.TestCase):
     def test_bad_config_is_named(self):
         for name, value in (("SERPAPI_KEY", ""), ("TARGET_PRICE", "nan"),
                             ("OUTBOUND_DATE", "14/03/2027"), ("OUTBOUND_DATE", " , "),
-                            ("OUTBOUND_DATE", "2027-03-14,soon"), ("RETURN_DATE", "2027-03-01")):
+                            ("OUTBOUND_DATE", "2027-03-14,soon"), ("RETURN_DATE", "2027-03-01"),
+                            ("MAX_DURATION_HOURS", "0"), ("MAX_DURATION_HOURS", "thirteen"),
+                            ("MAX_STOPS", "1.5"), ("MAX_STOPS", "-1"), ("MAX_LAYOVER_HOURS", "inf")):
             with self.subTest(name), self.assertRaisesRegex(flight_watch.FlightWatchError, name):
                 self.check(430, **{name: value})
         self.assertEqual(self.searches, [])

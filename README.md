@@ -12,6 +12,12 @@ last price you were alerted about for the same route, dates and currency.
 You can give several departure and return dates. Every pair of them is checked and
 alerted on separately, and each pair gets its own line on the chart.
 
+Each price is the full round trip. You can skip outbound flights that are too long,
+have too many stops or have long layovers. Google returns the outbound flights, each
+priced with its cheapest return, so these limits don't apply to the return flight.
+The page and the alert show the outbound flight behind each price: airline, times,
+length and layovers.
+
 > This repo is public, so anyone can see your route, dates, target and price
 > history. Keep the API key and ntfy topic in secrets, never in a file here.
 
@@ -52,6 +58,9 @@ In the repo, go to **Settings > Secrets and variables > Actions**.
 | `TARGET_PRICE` | Yes | `450` |
 | `RETURN_DATE` | No | `2027-05-08,2027-05-09` (leave it out for one way) |
 | `CURRENCY` | No | `EUR` (default `USD`) |
+| `MAX_DURATION_HOURS` | No | `13`: skip outbound flights longer than this, layovers included |
+| `MAX_STOPS` | No | `1`: skip outbound flights with more stops (`0` for nonstop only) |
+| `MAX_LAYOVER_HOURS` | No | `4`: skip outbound flights with a longer layover |
 | `PAGE_URL` | No | Where tapping an alert goes (default: this repo's GitHub Pages site) |
 
 Or use the GitHub CLI from this folder:

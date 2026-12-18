@@ -29,6 +29,7 @@
   main { max-width: 860px; margin: 0 auto; padding: 24px 16px 40px; }
   h1 { font-size: 1.6rem; line-height: 1.2; margin: 0; }
   .dates { color: var(--ink-2); margin: 4px 0 20px; }
+  .dates + .limits { margin: -16px 0 20px; color: var(--ink-2); font-size: .875rem; }
   dl { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px; margin: 0 0 20px; }
   dt, .note { color: var(--ink-2); font-size: .875rem; }
   dd { margin: 0; }
@@ -61,9 +62,10 @@
 <main>
   <h1 id="route">Flight price</h1>
   <p class="dates" id="dates" role="status">Loading prices…</p>
+  <p class="limits" id="limits" hidden></p>
   <div id="content" hidden>
     <dl>
-      <div class="current"><dt id="current-label">Current price</dt><dd><div class="value" id="current"></div><div class="note" id="versus"></div></dd></div>
+      <div class="current"><dt id="current-label">Current price</dt><dd><div class="value" id="current"></div><div class="note" id="versus"></div><div class="note" id="flight"></div></dd></div>
       <div><dt>Lowest seen</dt><dd><div class="value" id="lowest"></div><div class="note" id="lowest-when"></div></dd></div>
       <div><dt>Last checked</dt><dd><div class="value" id="checked"></div><div class="note" id="checked-when"></div><div class="note" id="next-check"></div></dd></div>
     </dl>
@@ -77,7 +79,7 @@
     <details>
       <summary>Show recent checks</summary>
       <div class="scroll"><table>
-        <thead><tr><th>Checked</th><th>Dates</th><th>Price</th><th>Target</th><th>Alert</th></tr></thead>
+        <thead><tr><th>Checked</th><th>Dates</th><th>Price</th><th>Outbound flight</th><th>Target</th><th>Alert</th></tr></thead>
         <tbody id="rows"></tbody>
       </table></div>
     </details>
@@ -123,6 +125,37 @@ const moment = t => new Date(t).toLocaleString(undefined,
 const pairKey = r => `${r.outbound_date}|${r.return_date}`;
 const pairName = r => r.return_date ? `${shortDay(r.outbound_date)} to ${shortDay(r.return_date)}`
   : `${shortDay(r.outbound_date)}, one way`;
+// Flight times are local to each airport, as Google gives them: "2027-04-30 18:30".
+const parts = s => /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)$/.exec(s || '');
+function clock(s) {
+  const m = parts(s);
+  if (!m) return '';
+  const h = Number(m[4]);
+  return `${h % 12 || 12}:${m[5]} ${h < 12 ? 'AM' : 'PM'}`;
+}
+function daysLater(from, to) {
+  const a = parts(from), b = parts(to);
+  if (!a || !b) return 0;
+  return Math.round((Date.UTC(b[1], b[2] - 1, b[3]) - Date.UTC(a[1], a[2] - 1, a[3])) / 864e5);
+}
+const hm = minutes => `${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${String(minutes % 60).padStart(2, '0')}m` : ''}`;
+const stopsText = n => n === 0 ? 'Nonstop' : `${n} stop${n === 1 ? '' : 's'}`;
+// Short form for the table and tooltip: "Air Canada, 7h 40m, Nonstop".
+const flightShort = r => r.airline
+  ? [r.airline, r.duration_min ? hm(Number(r.duration_min)) : '', r.stops !== '' ? stopsText(Number(r.stops)) : '']
+      .filter(Boolean).join(', ')
+  : '';
+// Long form under the current price.
+function flightLong(r) {
+  if (!r.airline) return '';
+  const later = daysLater(r.departs, r.arrives);
+  const times = r.departs && r.arrives
+    ? `${clock(r.departs)} to ${clock(r.arrives)}${later > 0 ? ` (+${later} day${later > 1 ? 's' : ''})` : ''}` : '';
+  const via = r.layovers ? ` via ${r.layovers.replace(/; /g, ', ')}` : '';
+  return `Outbound: ${[r.airline, times, r.duration_min ? hm(Number(r.duration_min)) : '',
+    r.stops !== '' ? stopsText(Number(r.stops)) + via : ''].filter(Boolean).join(' · ')}`;
+}
+
 const listDays = days => days.map(flightDay).join(' or ');
 
 function ago(time) {
@@ -169,6 +202,9 @@ function showSummary(rows, pairs) {
     : `${listDays(outs)}, one way`;
   $('current-label').textContent = pairs.length > 1 ? 'Cheapest now' : 'Current price';
   $('current').textContent = cash(now.price);
+  $('flight').textContent = flightLong(now);
+  $('limits').textContent = newest.limits ? `Outbound flights: ${newest.limits}` : '';
+  $('limits').hidden = !newest.limits;
   $('versus').textContent = (pairs.length > 1 ? `${pairName(now)}. ` : '') + (gap > 0
     ? `${cash(gap)} below target` : gap < 0 ? `${cash(-gap)} above target` : 'At target');
   $('lowest').textContent = cash(low.price);
@@ -189,7 +225,7 @@ function showSummary(rows, pairs) {
     `${pairs.length === 1 ? 'pair' : 'pairs'}. Cheapest now ${cash(now.price)}, lowest seen ${cash(low.price)}, target ${cash(now.target)}.`);
   for (const r of rows.slice(-80).reverse()) {
     const tr = document.createElement('tr');
-    for (const text of [moment(r.time), pairName(r), cash(r.price), cash(r.target), r.alerted ? 'Sent' : '–']) {
+    for (const text of [moment(r.time), pairName(r), cash(r.price), flightShort(r) || '–', cash(r.target), r.alerted ? 'Sent' : '–']) {
       tr.appendChild(document.createElement('td')).textContent = text;
     }
     $('rows').appendChild(tr);
@@ -279,6 +315,10 @@ function drawChart(rows, pairs) {
               const r = item.dataset.rows[item.dataIndex];
               const name = lines.length > 1 ? `${item.dataset.label}: ` : 'Price ';
               return `${name}${money(r.price, currency)}${r.alerted ? ', alert sent' : ''}`;
+            },
+            afterLabel: item => {
+              const short = flightShort(item.dataset.rows[item.dataIndex]);
+              return short ? `   ${short}` : '';
             },
             labelPointStyle: () => ({ pointStyle: 'circle', rotation: 0 }),
             labelColor: item => ({ backgroundColor: item.dataset.borderColor, borderColor: item.dataset.borderColor }),

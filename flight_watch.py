@@ -3,6 +3,10 @@
 
 OUTBOUND_DATE and RETURN_DATE can each list several dates, separated by commas.
 Every outbound and return pair is checked and alerted on separately.
+
+MAX_DURATION_HOURS, MAX_STOPS and MAX_LAYOVER_HOURS limit which flights count.
+They apply to the outbound flight only: in a round-trip search, Google returns
+outbound flights, each priced as a full round trip with its cheapest return.
 """
 
 import csv
@@ -19,7 +23,10 @@ from pathlib import Path
 
 SERPAPI_URL = "https://serpapi.com/search.json"
 FIELDS = ["checked_at", "origin", "destination", "outbound_date", "return_date",
-          "currency", "price", "alerted", "target"]
+          "currency", "price", "alerted", "target",
+          # The outbound flight behind the price, and the limits it was chosen under.
+          "airline", "flight_numbers", "departs", "arrives", "duration_min", "stops",
+          "layovers", "limits"]
 REQUIRED = ["SERPAPI_KEY", "NTFY_TOPIC", "ORIGIN", "DESTINATION", "OUTBOUND_DATE", "TARGET_PRICE"]
 TIMEOUT = 60
 # Google Flights sometimes returns nothing for a search that works moments later.
@@ -57,7 +64,14 @@ def load_config(env):
     if not trips:
         raise FlightWatchError("Every RETURN_DATE is before every OUTBOUND_DATE")
 
+    max_hours = optional_number(get, "MAX_DURATION_HOURS")
+    max_stops = optional_number(get, "MAX_STOPS", whole=True)
+    max_layover = optional_number(get, "MAX_LAYOVER_HOURS")
+
     return {
+        "max_minutes": None if max_hours is None else round(max_hours * 60),
+        "max_stops": max_stops,
+        "max_layover_minutes": None if max_layover is None else round(max_layover * 60),
         "api_key": get("SERPAPI_KEY"),
         "topic": get("NTFY_TOPIC"),
         "origin": get("ORIGIN"),
@@ -68,6 +82,22 @@ def load_config(env):
         "csv_path": Path(get("PRICES_CSV", "data/prices.csv")),
         "page_url": get("PAGE_URL") or pages_url(get("GITHUB_REPOSITORY")),
     }
+
+
+def optional_number(get, name, whole=False):
+    """A setting that may be left blank. Zero is allowed only for whole numbers (nonstop)."""
+    value = get(name)
+    if not value:
+        return None
+    try:
+        number = float(value)
+    except ValueError:
+        number = math.nan
+    if not math.isfinite(number) or number < 0 or (whole and number != int(number)) \
+            or (not whole and number == 0):
+        kind = "a whole number, such as 1" if whole else "a positive number of hours, such as 13"
+        raise FlightWatchError(f"{name} must be {kind}")
+    return int(number) if whole else number
 
 
 def parse_dates(name, value):
@@ -160,15 +190,88 @@ def fetch_once(config, fresh=False):
     return results
 
 
-def lowest_price(results):
-    flights = (results.get("best_flights") or []) + (results.get("other_flights") or [])
-    candidates = [flight.get("price") for flight in flights]
-    candidates.append((results.get("price_insights") or {}).get("lowest_price"))
-    prices = [p for p in candidates
-              if isinstance(p, (int, float)) and not isinstance(p, bool) and p > 0]
-    if not prices:
+def is_price(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+def has_limits(config):
+    return any(config[k] is not None for k in ("max_minutes", "max_stops", "max_layover_minutes"))
+
+
+def describe_limits(config):
+    parts = []
+    if config["max_minutes"] is not None:
+        parts.append(f"{hours(config['max_minutes'])} max")
+    if config["max_stops"] is not None:
+        parts.append("nonstop" if config["max_stops"] == 0 else
+                     f"{config['max_stops']} stop{'s' if config['max_stops'] > 1 else ''} max")
+    if config["max_layover_minutes"] is not None:
+        parts.append(f"layovers {hours(config['max_layover_minutes'])} max")
+    return ", ".join(parts)
+
+
+def hours(minutes):
+    whole, rest = divmod(int(minutes), 60)
+    return f"{whole}h {rest:02d}m" if rest else f"{whole}h"
+
+
+def fits_limits(option, config):
+    """Whether an outbound flight option is within the configured limits."""
+    legs = option.get("flights") or []
+    layovers = option.get("layovers") or []
+    duration = option.get("total_duration")
+    if config["max_minutes"] is not None:
+        if not isinstance(duration, (int, float)) or duration > config["max_minutes"]:
+            return False
+    if config["max_stops"] is not None and (not legs or len(legs) - 1 > config["max_stops"]):
+        return False
+    if config["max_layover_minutes"] is not None:
+        waits = [stop.get("duration") for stop in layovers]
+        if any(not isinstance(w, (int, float)) or w > config["max_layover_minutes"] for w in waits):
+            return False
+    return True
+
+
+def flight_details(option):
+    """The parts of a flight option worth saving and showing."""
+    legs = option.get("flights") or []
+    if not legs:
+        return {}
+    airlines = []
+    for leg in legs:
+        if leg.get("airline") and leg["airline"] not in airlines:
+            airlines.append(leg["airline"])
+    stops = [f"{stop.get('id') or stop.get('name', '?')} {hours(stop['duration'])}"
+             + (" overnight" if stop.get("overnight") else "")
+             for stop in option.get("layovers") or [] if isinstance(stop.get("duration"), (int, float))]
+    duration = option.get("total_duration")
+    return {
+        "airline": " + ".join(airlines),
+        "flight_numbers": ", ".join(leg["flight_number"] for leg in legs if leg.get("flight_number")),
+        "departs": (legs[0].get("departure_airport") or {}).get("time", ""),
+        "arrives": (legs[-1].get("arrival_airport") or {}).get("time", ""),
+        "duration_min": str(int(duration)) if isinstance(duration, (int, float)) else "",
+        "stops": str(len(legs) - 1),
+        "layovers": "; ".join(stops),
+    }
+
+
+def cheapest(results, config):
+    """Lowest price and its flight's details, counting only flights within the limits."""
+    options = (results.get("best_flights") or []) + (results.get("other_flights") or [])
+    priced = [o for o in options if is_price(o.get("price"))]
+    choices = [(o["price"], flight_details(o)) for o in priced if fits_limits(o, config)]
+    # Google's overall lowest price isn't tied to a flight, so it can't be checked against
+    # the limits. Use it only when there are none.
+    insight = (results.get("price_insights") or {}).get("lowest_price")
+    if not has_limits(config) and is_price(insight):
+        choices.append((insight, {}))
+    if not choices:
+        if priced:
+            raise FlightWatchError(f"No flights within your limits ({describe_limits(config)})")
         raise FlightWatchError("SerpApi returned no prices for this route and these dates")
-    return min(prices)
+    # On a tie, prefer the choice that comes with flight details.
+    return min(choices, key=lambda c: (c[0], not c[1]))
 
 
 def last_alerted_price(config):
@@ -189,10 +292,25 @@ def should_alert(price, target, last_alerted):
     return price < target and (last_alerted is None or price < last_alerted)
 
 
-def append_row(config, price, alerted):
+def upgrade_csv(path):
+    """Rewrite an older CSV with today's columns, leaving new columns blank in old rows."""
+    with path.open(newline="", encoding="utf-8") as file:
+        reader = csv.DictReader(file)
+        if reader.fieldnames == FIELDS:
+            return
+        rows = list(reader)
+    with path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, FIELDS, lineterminator="\n", extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def append_row(config, price, alerted, details):
     path = config["csv_path"]
     path.parent.mkdir(parents=True, exist_ok=True)
     is_new = not path.exists() or path.stat().st_size == 0
+    if not is_new:
+        upgrade_csv(path)
     with path.open("a", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, FIELDS, lineterminator="\n")
         if is_new:
@@ -207,10 +325,32 @@ def append_row(config, price, alerted):
             "price": f"{price:.12g}",
             "alerted": "true" if alerted else "false",
             "target": f"{config['target']:.12g}",
+            **details,
+            "limits": describe_limits(config),
         })
 
 
-def send_alert(config, price):
+def clock(value):
+    """ "2027-04-30 18:30" -> "Apr 30 6:30 PM" (local time at that airport)."""
+    try:
+        moment = datetime.strptime(value, "%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return value or "?"
+    return f"{moment:%b} {moment.day} {moment.hour % 12 or 12}:{moment:%M %p}"
+
+
+def describe_flight(details):
+    if not details:
+        return ""
+    stops = int(details["stops"])
+    via = f", via {details['layovers']}" if details["layovers"] else ""
+    length = f", {hours(int(details['duration_min']))}" if details["duration_min"] else ""
+    return (f"Outbound: {details['airline']} {details['flight_numbers']}".rstrip() +
+            f", leaves {clock(details['departs'])}, lands {clock(details['arrives'])}{length}, "
+            f"{'nonstop' if stops == 0 else str(stops) + (' stop' if stops == 1 else ' stops')}{via}.")
+
+
+def send_alert(config, price, details):
     topic = config["topic"]
     if not topic.startswith(("https://", "http://")):
         topic = "https://ntfy.sh/" + urllib.parse.quote(topic, safe="")
@@ -227,6 +367,8 @@ def send_alert(config, price):
         headers["Click"] = config["page_url"]
     body = (f"{route}, {dates}\nNow {config['currency']} {price:,.12g}, "
             f"below your target of {config['currency']} {config['target']:,.12g}.")
+    if details:
+        body += "\n" + describe_flight(details)
     try:
         # Never include the topic in errors: anyone who knows it can read the alerts.
         request = urllib.request.Request(topic, data=body.encode("utf-8"),
@@ -254,18 +396,18 @@ def run(env):
 
 
 def check_trip(config):
-    price = lowest_price(fetch_results(config))
+    price, details = cheapest(fetch_results(config), config)
     alert = should_alert(price, config["target"], last_alerted_price(config))
 
     failure = None
     if alert:
         try:
-            send_alert(config, price)
+            send_alert(config, price, details)
         except FlightWatchError as error:
             failure = error
 
     # A failed alert is saved as not alerted, so the next run tries again.
-    append_row(config, price, alert and failure is None)
+    append_row(config, price, alert and failure is None, details)
     outcome = "alert failed" if failure else "alert sent" if alert else "no alert"
     print(f"{config['origin']} to {config['destination']}, {describe(config)}: "
           f"{config['currency']} {price:,.12g} ({outcome})")

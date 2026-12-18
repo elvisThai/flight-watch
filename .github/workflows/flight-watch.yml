@@ -32,6 +32,9 @@ jobs:
           RETURN_DATE: ${{ vars.RETURN_DATE }}
           TARGET_PRICE: ${{ vars.TARGET_PRICE }}
           CURRENCY: ${{ vars.CURRENCY }}
+          MAX_DURATION_HOURS: ${{ vars.MAX_DURATION_HOURS }}
+          MAX_STOPS: ${{ vars.MAX_STOPS }}
+          MAX_LAYOVER_HOURS: ${{ vars.MAX_LAYOVER_HOURS }}
           PAGE_URL: ${{ vars.PAGE_URL }}
         run: python3 flight_watch.py
 
