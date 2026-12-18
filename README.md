@@ -1,5 +1,7 @@
 # flight-watch
 
+**Price chart:** https://elvisthai.github.io/flight-watch/
+
 Checks the price of a flight route twice a day, keeps the history in
 `data/prices.csv`, and sends a phone notification through [ntfy](https://ntfy.sh)
 when the price drops. `index.html` charts the history on GitHub Pages.
@@ -66,7 +68,8 @@ gh variable set TARGET_PRICE --body 450
 ### 4. Turn on GitHub Pages
 
 Go to **Settings > Pages**, choose **Deploy from a branch**, then `main` and
-`/ (root)`. The page will be at `https://<your-username>.github.io/flight-watch/`.
+`/ (root)`. The page will be at `https://<your-username>.github.io/flight-watch/`
+(this one is at https://elvisthai.github.io/flight-watch/).
 
 GitHub doesn't rebuild Pages when a workflow commits with its built-in token, so
 the page reads the latest CSV straight from the repo. A new price can take about
