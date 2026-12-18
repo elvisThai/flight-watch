@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Check one flight route's price on Google Flights and alert via ntfy when it drops."""
+"""Check a flight route's price on Google Flights and alert via ntfy when it drops.
+
+OUTBOUND_DATE and RETURN_DATE can each list several dates, separated by commas.
+Every outbound and return pair is checked and alerted on separately.
+"""
 
 import csv
 import json
@@ -38,29 +42,54 @@ def load_config(env):
     if not math.isfinite(target) or target <= 0:
         raise FlightWatchError("TARGET_PRICE must be a positive number, such as 450")
 
-    for name in ("OUTBOUND_DATE", "RETURN_DATE"):
-        value = get(name)
-        try:
-            if value:
-                datetime.strptime(value, "%Y-%m-%d")
-                date.fromisoformat(value)
-        except ValueError:
-            raise FlightWatchError(f"{name} must be a date like 2027-03-14") from None
-    if get("RETURN_DATE") and get("RETURN_DATE") < get("OUTBOUND_DATE"):
-        raise FlightWatchError("RETURN_DATE is before OUTBOUND_DATE")
+    outbound_dates = parse_dates("OUTBOUND_DATE", get("OUTBOUND_DATE"))
+    if not outbound_dates:
+        raise FlightWatchError("Missing required settings: OUTBOUND_DATE")
+    return_dates = parse_dates("RETURN_DATE", get("RETURN_DATE")) or [""]
+    trips = [(out, back) for out in outbound_dates for back in return_dates
+             if not back or back >= out]
+    if not trips:
+        raise FlightWatchError("Every RETURN_DATE is before every OUTBOUND_DATE")
 
     return {
         "api_key": get("SERPAPI_KEY"),
         "topic": get("NTFY_TOPIC"),
         "origin": get("ORIGIN"),
         "destination": get("DESTINATION"),
-        "outbound_date": get("OUTBOUND_DATE"),
-        "return_date": get("RETURN_DATE"),
+        "trips": trips,
         "currency": get("CURRENCY", "USD").upper(),
         "target": target,
         "csv_path": Path(get("PRICES_CSV", "data/prices.csv")),
         "page_url": get("PAGE_URL") or pages_url(get("GITHUB_REPOSITORY")),
     }
+
+
+def parse_dates(name, value):
+    """Comma-separated YYYY-MM-DD dates, in order and without repeats."""
+    dates = []
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            datetime.strptime(part, "%Y-%m-%d")
+            date.fromisoformat(part)
+        except ValueError:
+            raise FlightWatchError(f"{name} must be dates like 2027-03-14, "
+                                   "separated by commas") from None
+        if part not in dates:
+            dates.append(part)
+    return sorted(dates)
+
+
+def short_date(value):
+    day = date.fromisoformat(value)
+    return f"{day:%b} {day.day}"
+
+
+def describe(trip):
+    out = short_date(trip["outbound_date"])
+    return f"{out} to {short_date(trip['return_date'])}" if trip["return_date"] else f"{out}, one way"
 
 
 def pages_url(repository):
@@ -166,7 +195,7 @@ def send_alert(config, price):
     dates += f" to {config['return_date']}" if config["return_date"] else " (one way)"
     route = f"{config['origin']} to {config['destination']}"
     headers = {
-        "Title": f"{route}: {config['currency']} {price:,.12g}",
+        "Title": f"{route}, {describe(config)}: {config['currency']} {price:,.12g}",
         "Priority": "high",
         "Tags": "airplane",
         "User-Agent": "flight-watch",
@@ -189,6 +218,19 @@ def send_alert(config, price):
 
 def run(env):
     config = load_config(env)
+    failures = []
+    for outbound, back in config["trips"]:
+        trip = {**config, "outbound_date": outbound, "return_date": back}
+        try:
+            check_trip(trip)
+        except FlightWatchError as error:
+            failures.append(f"{describe(trip)}: {error}")
+    # Report every failed pair together, after the others have been checked and saved.
+    if failures:
+        raise FlightWatchError("\n".join(failures))
+
+
+def check_trip(config):
     price = lowest_price(fetch_results(config))
     alert = should_alert(price, config["target"], last_alerted_price(config))
 
@@ -202,7 +244,7 @@ def run(env):
     # A failed alert is saved as not alerted, so the next run tries again.
     append_row(config, price, alert and failure is None)
     outcome = "alert failed" if failure else "alert sent" if alert else "no alert"
-    print(f"{config['origin']} to {config['destination']}: "
+    print(f"{config['origin']} to {config['destination']}, {describe(config)}: "
           f"{config['currency']} {price:,.12g} ({outcome})")
     if failure:
         raise failure

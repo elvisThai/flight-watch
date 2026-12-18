@@ -34,8 +34,10 @@ class FlightWatchTest(unittest.TestCase):
     def fake_urlopen(self, request, timeout=None):
         if isinstance(request, str):
             self.assertTrue(request.startswith("https://serpapi.com/search.json?"))
-            self.searches.append(dict(urllib.parse.parse_qsl(request.split("?", 1)[1])))
-            return io.BytesIO(json.dumps(self.results).encode())
+            params = dict(urllib.parse.parse_qsl(request.split("?", 1)[1]))
+            self.searches.append(params)
+            results = self.results(params) if callable(self.results) else self.results
+            return io.BytesIO(json.dumps(results).encode())
         if self.ntfy_error:
             raise self.ntfy_error
         self.alerts.append(request)
@@ -119,7 +121,7 @@ class FlightWatchTest(unittest.TestCase):
         alert = self.alerts[0]
         self.assertEqual(alert.full_url, "https://ntfy.sh/my-topic")
         self.assertEqual(alert.get_method(), "POST")
-        self.assertEqual(alert.get_header("Title"), "SFO to NRT: USD 430")
+        self.assertEqual(alert.get_header("Title"), "SFO to NRT, Mar 14, one way: USD 430")
         self.assertEqual(alert.get_header("Priority"), "high")
         self.assertEqual(alert.get_header("Tags"), "airplane")
         self.assertEqual(alert.get_header("Click"), "https://someone.github.io/flight-watch/")
@@ -129,9 +131,40 @@ class FlightWatchTest(unittest.TestCase):
         self.assertEqual(self.alerts[0].full_url, "https://ntfy.example.com/t")
         self.assertEqual(self.alerts[0].get_header("Click"), "https://example.com/")
 
+    def test_round_trip_title(self):
+        self.check(430, RETURN_DATE="2027-03-28")
+        self.assertEqual(self.alerts[0].get_header("Title"), "SFO to NRT, Mar 14 to Mar 28: USD 430")
+
+    def test_checks_every_date_pair_separately(self):
+        dates = {"OUTBOUND_DATE": "2027-05-01, 2027-04-30", "RETURN_DATE": "2027-05-08,2027-05-09"}
+        for prices in ({"05-01": 430, "04-30": 520}, {"05-01": 440, "04-30": 420}):
+            self.results = lambda q: {"best_flights": [{"price": prices[q["outbound_date"][5:]]}]}
+            self.check(**dates)
+        pairs = [(q["outbound_date"], q["return_date"]) for q in self.searches[:4]]
+        self.assertEqual(pairs, [("2027-04-30", "2027-05-08"), ("2027-04-30", "2027-05-09"),
+                                 ("2027-05-01", "2027-05-08"), ("2027-05-01", "2027-05-09")])
+        self.assertEqual(len(self.rows()), 8)
+        # Each pair keeps its own alert history: May 1 alerted at 430 and stays quiet at 440.
+        alerted = [(r["outbound_date"], r["return_date"], r["price"])
+                   for r in self.rows() if r["alerted"] == "true"]
+        self.assertEqual(alerted, [("2027-05-01", "2027-05-08", "430"), ("2027-05-01", "2027-05-09", "430"),
+                                   ("2027-04-30", "2027-05-08", "420"), ("2027-04-30", "2027-05-09", "420")])
+
+    def test_one_failed_pair_does_not_stop_the_others(self):
+        self.results = lambda q: {} if q["outbound_date"] == "2027-04-30" else {"best_flights": [{"price": 430}]}
+        with self.assertRaisesRegex(flight_watch.FlightWatchError, "Apr 30 to May 8: SerpApi returned no prices"):
+            self.check(OUTBOUND_DATE="2027-04-30,2027-05-01", RETURN_DATE="2027-05-08")
+        self.assertEqual([r["outbound_date"] for r in self.rows()], ["2027-05-01"])
+        self.assertEqual(len(self.alerts), 1)
+
+    def test_skips_returns_before_departure(self):
+        self.check(500, OUTBOUND_DATE="2027-05-01,2027-05-10", RETURN_DATE="2027-05-08")
+        self.assertEqual([q["outbound_date"] for q in self.searches], ["2027-05-01"])
+
     def test_bad_config_is_named(self):
         for name, value in (("SERPAPI_KEY", ""), ("TARGET_PRICE", "nan"),
-                            ("OUTBOUND_DATE", "14/03/2027"), ("RETURN_DATE", "2027-03-01")):
+                            ("OUTBOUND_DATE", "14/03/2027"), ("OUTBOUND_DATE", " , "),
+                            ("OUTBOUND_DATE", "2027-03-14,soon"), ("RETURN_DATE", "2027-03-01")):
             with self.subTest(name), self.assertRaisesRegex(flight_watch.FlightWatchError, name):
                 self.check(430, **{name: value})
         self.assertEqual(self.searches, [])

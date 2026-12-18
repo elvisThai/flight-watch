@@ -1,11 +1,14 @@
 # flight-watch
 
-Checks the price of one flight route every 6 hours, keeps the history in
+Checks the price of a flight route twice a day, keeps the history in
 `data/prices.csv`, and sends a phone notification through [ntfy](https://ntfy.sh)
 when the price drops. `index.html` charts the history on GitHub Pages.
 
 You get an alert only when the price is below your target **and** lower than the
 last price you were alerted about for the same route, dates and currency.
+
+You can give several departure and return dates. Every pair of them is checked and
+alerted on separately, and each pair gets its own line on the chart.
 
 > This repo is public, so anyone can see your route, dates, target and price
 > history. Keep the API key and ntfy topic in secrets, never in a file here.
@@ -14,8 +17,10 @@ last price you were alerted about for the same route, dates and currency.
 
 ### 1. Get a SerpApi key
 
-Sign up at [serpapi.com](https://serpapi.com) and copy your API key. Four checks a
-day use about 125 searches a month, so check that your plan covers that.
+Sign up at [serpapi.com](https://serpapi.com) and copy your API key. Each date
+pair uses one search per check, and it checks twice a day. That's about 60 searches
+a month per date pair, so 4 pairs use about 240. The free plan allows 250 a month,
+which leaves little room for manual test runs.
 
 ### 2. Set up the ntfy app
 
@@ -41,9 +46,9 @@ In the repo, go to **Settings > Secrets and variables > Actions**.
 |---|---|---|
 | `ORIGIN` | Yes | `SFO` |
 | `DESTINATION` | Yes | `NRT` |
-| `OUTBOUND_DATE` | Yes | `2027-03-14` |
+| `OUTBOUND_DATE` | Yes | `2027-04-30`, or several: `2027-04-30,2027-05-01` |
 | `TARGET_PRICE` | Yes | `450` |
-| `RETURN_DATE` | No | `2027-03-28` (leave it out for one way) |
+| `RETURN_DATE` | No | `2027-05-08,2027-05-09` (leave it out for one way) |
 | `CURRENCY` | No | `EUR` (default `USD`) |
 | `PAGE_URL` | No | Where tapping an alert goes (default: this repo's GitHub Pages site) |
 
@@ -103,7 +108,9 @@ python3 -m unittest -v
 ## Good to know
 
 - To watch another trip, change the variables. Old rows stay in the CSV, and the
-  page shows the latest route and dates.
+  page shows the date pairs from the latest check, up to 4 of them.
+- The schedule is in `.github/workflows/flight-watch.yml`. Checking more often uses
+  more searches.
 - After your departure date, turn the workflow off under **Actions > flight-watch >
   ... > Disable workflow**. Otherwise its runs will start to fail.
 - GitHub can start scheduled runs late when it's busy.

@@ -12,13 +12,15 @@
   :root {
     color-scheme: light;
     --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
-    --grid: #e7e7e7; --axis: #c2c2c2; --price: #257de0; --alert: #f47230;
+    --grid: #e7e7e7; --axis: #c2c2c2;
+    --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
       --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
-      --grid: #303030; --axis: #474747; --price: #338ced; --alert: #e76624;
+      --grid: #303030; --axis: #474747;
+      --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
     }
   }
   * { box-sizing: border-box; }
@@ -36,9 +38,9 @@
   .card { background: var(--surface); border: 1px solid var(--grid); border-radius: 10px; padding: 14px; }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: .875rem; color: var(--ink-2); margin-bottom: 10px; }
   .legend span { display: inline-flex; align-items: center; gap: 7px; }
-  .key { width: 18px; border-top: 2px solid var(--price); }
-  .key.target { border-top: 2px dashed var(--ink-2); }
-  .key.alert { width: 10px; height: 10px; border: 0; background: var(--alert); transform: rotate(45deg); }
+  .key { width: 18px; border-top: 3px solid; border-radius: 2px; }
+  .key.target { border-top: 2px dashed var(--ink-2); border-radius: 0; }
+  .key.alert { width: 10px; height: 10px; border: 0; background: var(--ink-2); border-radius: 0; transform: rotate(45deg); }
   .plot { position: relative; height: clamp(260px, 48vh, 400px); }
   details { margin-top: 18px; }
   summary { cursor: pointer; padding: 6px 0; }
@@ -61,13 +63,12 @@
   <p class="dates" id="dates" role="status">Loading prices…</p>
   <div id="content" hidden>
     <dl>
-      <div class="current"><dt>Current price</dt><dd><div class="value" id="current"></div><div class="note" id="versus"></div></dd></div>
+      <div class="current"><dt id="current-label">Current price</dt><dd><div class="value" id="current"></div><div class="note" id="versus"></div></dd></div>
       <div><dt>Lowest seen</dt><dd><div class="value" id="lowest"></div><div class="note" id="lowest-when"></div></dd></div>
       <div><dt>Last checked</dt><dd><div class="value" id="checked"></div><div class="note" id="checked-when"></div></dd></div>
     </dl>
     <div class="card">
-      <div class="legend">
-        <span><i class="key"></i>Price</span>
+      <div class="legend" id="legend">
         <span><i class="key alert"></i>Alert sent</span>
         <span><i class="key target"></i><b id="target" style="font-weight:inherit"></b></span>
       </div>
@@ -76,7 +77,7 @@
     <details>
       <summary>Show recent checks</summary>
       <div class="scroll"><table>
-        <thead><tr><th>Checked</th><th>Price</th><th>Target</th><th>Alert</th></tr></thead>
+        <thead><tr><th>Checked</th><th>Dates</th><th>Price</th><th>Target</th><th>Alert</th></tr></thead>
         <tbody id="rows"></tbody>
       </table></div>
     </details>
@@ -127,9 +128,14 @@ function money(value, currency) {
   } catch { return `${currency} ${value}`; }
 }
 const flightDay = s => new Date(`${s}T00:00`).toLocaleDateString(undefined,
-  { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  { weekday: 'short', month: 'short', day: 'numeric' });
+const shortDay = s => new Date(`${s}T00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 const moment = t => new Date(t).toLocaleString(undefined,
   { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const pairKey = r => `${r.outbound_date}|${r.return_date}`;
+const pairName = r => r.return_date ? `${shortDay(r.outbound_date)} to ${shortDay(r.return_date)}`
+  : `${shortDay(r.outbound_date)}, one way`;
+const listDays = days => days.map(flightDay).join(' or ');
 
 function ago(time) {
   const minutes = Math.max(0, Math.round((Date.now() - time) / 60000));
@@ -139,30 +145,43 @@ function ago(time) {
   return `${n} ${unit}${n === 1 ? '' : 's'} ago`;
 }
 
-function showSummary(rows) {
-  const now = rows[rows.length - 1];
+function showSummary(rows, pairs) {
+  const latest = pairs.map(p => p.rows[p.rows.length - 1]);
+  const now = latest.reduce((a, b) => b.price < a.price ? b : a);
+  const newest = latest.reduce((a, b) => b.time > a.time ? b : a);
   const low = rows.reduce((a, b) => b.price < a.price ? b : a);
   const cash = v => money(v, now.currency);
   const route = `${now.origin} to ${now.destination}`;
   const gap = now.target - now.price;
+  const outs = [...new Set(latest.map(r => r.outbound_date))].sort();
+  const backs = [...new Set(latest.map(r => r.return_date))].filter(Boolean).sort();
   document.title = `${cash(now.price)}, ${route}`;
   $('route').textContent = route;
-  $('dates').textContent = now.return_date
-    ? `${flightDay(now.outbound_date)} to ${flightDay(now.return_date)}, round trip`
-    : `${flightDay(now.outbound_date)}, one way`;
+  $('dates').textContent = backs.length
+    ? `Leaving ${listDays(outs)}, returning ${listDays(backs)}`
+    : `${listDays(outs)}, one way`;
+  $('current-label').textContent = pairs.length > 1 ? 'Cheapest now' : 'Current price';
   $('current').textContent = cash(now.price);
-  $('versus').textContent = gap > 0 ? `${cash(gap)} below target`
-    : gap < 0 ? `${cash(-gap)} above target` : 'At target';
+  $('versus').textContent = (pairs.length > 1 ? `${pairName(now)}. ` : '') + (gap > 0
+    ? `${cash(gap)} below target` : gap < 0 ? `${cash(-gap)} above target` : 'At target');
   $('lowest').textContent = cash(low.price);
-  $('lowest-when').textContent = moment(low.time);
-  $('checked').textContent = ago(now.time);
-  $('checked-when').textContent = moment(now.time);
+  $('lowest-when').textContent = (pairs.length > 1 ? `${pairName(low)}, ` : '') + `on ${moment(low.time)}`;
+  $('checked').textContent = ago(newest.time);
+  $('checked-when').textContent = moment(newest.time);
   $('target').textContent = `Target ${cash(now.target)}`;
-  $('chart').setAttribute('aria-label',
-    `Line chart of ${rows.length} price checks. Current ${cash(now.price)}, lowest ${cash(low.price)}, target ${cash(now.target)}.`);
-  for (const r of rows.slice(-50).reverse()) {
+  pairs.forEach((p, i) => {
+    const item = document.createElement('span');
+    const key = item.appendChild(document.createElement('i'));
+    key.className = 'key';
+    key.style.borderColor = `var(--series-${i + 1})`;
+    item.append(pairName(p.rows[0]));
+    $('legend').insertBefore(item, $('legend').children[i]);
+  });
+  $('chart').setAttribute('aria-label', `Line chart of prices for ${pairs.length} date ` +
+    `${pairs.length === 1 ? 'pair' : 'pairs'}. Cheapest now ${cash(now.price)}, lowest seen ${cash(low.price)}, target ${cash(now.target)}.`);
+  for (const r of rows.slice(-80).reverse()) {
     const tr = document.createElement('tr');
-    for (const text of [moment(r.time), cash(r.price), cash(r.target), r.alerted ? 'Sent' : '–']) {
+    for (const text of [moment(r.time), pairName(r), cash(r.price), cash(r.target), r.alerted ? 'Sent' : '–']) {
       tr.appendChild(document.createElement('td')).textContent = text;
     }
     $('rows').appendChild(tr);
@@ -186,7 +205,7 @@ function timeTicks(min, max, count) {
 }
 
 let chart;
-function drawChart(rows) {
+function drawChart(rows, pairs) {
   if (!window.Chart) {
     $('chart').parentElement.textContent = 'The chart could not load. Recent checks are listed below.';
     return;
@@ -194,25 +213,32 @@ function drawChart(rows) {
   const css = getComputedStyle(document.documentElement);
   const color = name => css.getPropertyValue(`--${name}`).trim();
   const currency = rows[rows.length - 1].currency;
-  const first = rows[0].time, last = rows[rows.length - 1].time;
+  const first = rows[0].x, last = rows[rows.length - 1].x;
   const pad = Math.max((last - first) * 0.02, 36e5);
-  const dots = rows.length <= 60 ? 4 : 0;
-  const pick = (yes, no) => rows.map(r => r.alerted ? yes : no);
-  const target = rows.map(r => ({ x: r.time, y: r.target }));
+  const dots = rows.length / pairs.length <= 60 ? 4 : 0;
+  const target = rows.map(r => ({ x: r.x, y: r.target }));
   target.unshift({ x: first - pad, y: rows[0].target });
   target.push({ x: last + pad, y: rows[rows.length - 1].target });
+
+  const lines = pairs.map((p, i) => {
+    const hue = color(`series-${i + 1}`);
+    const pick = (yes, no) => p.rows.map(r => r.alerted ? yes : no);
+    return {
+      label: pairName(p.rows[0]), rows: p.rows, data: p.rows.map(r => ({ x: r.x, y: r.price })),
+      borderColor: hue, borderWidth: 2, borderJoinStyle: 'round', borderCapStyle: 'round',
+      pointStyle: pick('rectRot', 'circle'), pointRadius: pick(8, dots), pointHoverRadius: pick(10, 6),
+      pointBackgroundColor: hue, pointBorderColor: color('surface'), pointBorderWidth: 2,
+      pointHoverBorderColor: color('surface'),
+    };
+  });
 
   Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
   if (chart) chart.destroy();
   chart = new Chart($('chart'), {
     type: 'line',
     data: { datasets: [
-      { data: rows.map(r => ({ x: r.time, y: r.price })), borderColor: color('price'), borderWidth: 2,
-        borderJoinStyle: 'round', borderCapStyle: 'round',
-        pointStyle: pick('rectRot', 'circle'), pointRadius: pick(8, dots), pointHoverRadius: pick(10, 6),
-        pointBackgroundColor: pick(color('alert'), color('price')),
-        pointBorderColor: color('surface'), pointBorderWidth: 2, pointHoverBorderColor: color('surface') },
-      { data: target, borderColor: color('ink-2'), borderWidth: 1.5, borderDash: [6, 4],
+      ...lines,
+      { label: 'Target', data: target, borderColor: color('ink-2'), borderWidth: 1.5, borderDash: [6, 4],
         stepped: true, pointRadius: 0, pointHoverRadius: 0, pointHitRadius: 0 },
     ] },
     options: {
@@ -235,16 +261,22 @@ function drawChart(rows) {
       plugins: {
         legend: { display: false },
         tooltip: {
-          filter: item => item.datasetIndex === 0, displayColors: false,
+          filter: item => item.datasetIndex < lines.length,
+          itemSort: (a, b) => a.parsed.y - b.parsed.y,
           backgroundColor: color('ink'), titleColor: color('surface'), bodyColor: color('surface'),
+          usePointStyle: true, boxPadding: 4,
           callbacks: {
             title: items => items.length ? moment(items[0].parsed.x) : '',
             label: item => {
-              const r = rows[item.dataIndex];
-              return [`Price ${money(r.price, currency)}`, `Target ${money(r.target, currency)}`,
-                ...(r.alerted ? ['Alert sent'] : [])];
+              const r = item.dataset.rows[item.dataIndex];
+              const name = lines.length > 1 ? `${item.dataset.label}: ` : 'Price ';
+              return `${name}${money(r.price, currency)}${r.alerted ? ', alert sent' : ''}`;
             },
-          } },
+            labelPointStyle: () => ({ pointStyle: 'circle', rotation: 0 }),
+            labelColor: item => ({ backgroundColor: item.dataset.borderColor, borderColor: item.dataset.borderColor }),
+            footer: () => `Target ${money(rows[rows.length - 1].target, currency)}`,
+          },
+          footerColor: color('surface'), footerFont: { weight: 'normal' } },
       },
     },
   });
@@ -262,13 +294,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     $('dates').textContent = 'No prices yet. The chart appears after the first check.';
     return;
   }
-  // The CSV can hold earlier searches too; show only the latest route and dates.
+  // The CSV can hold earlier searches too. Show the latest route, and the date pairs
+  // that were checked in the latest run (all within a few minutes of each other).
+  const RUN_GAP = 30 * 60e3;
+  all.sort((a, b) => a.time - b.time);
   const now = all[all.length - 1];
-  const keys = ['origin', 'destination', 'outbound_date', 'return_date', 'currency'];
-  const rows = all.filter(r => keys.every(k => r[k] === now[k])).sort((a, b) => a.time - b.time);
-  showSummary(rows);
-  drawChart(rows);
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => drawChart(rows));
+  const route = ['origin', 'destination', 'currency'];
+  const sameRoute = all.filter(r => route.every(k => r[k] === now[k]));
+  const current = new Set(sameRoute.filter(r => now.time - r.time <= RUN_GAP).map(pairKey));
+  const rows = sameRoute.filter(r => current.has(pairKey(r)));
+  // Pairs checked in the same run share one x position, so the tooltip lists them together.
+  let runStart = -Infinity;
+  for (const r of rows) {
+    if (r.time - runStart > RUN_GAP) runStart = r.time;
+    r.x = runStart;
+  }
+  const pairs = [...current].sort().slice(0, 4)
+    .map(key => ({ key, rows: rows.filter(r => pairKey(r) === key) }));
+  const shown = rows.filter(r => pairs.some(p => p.key === pairKey(r)));
+  showSummary(shown, pairs);
+  drawChart(shown, pairs);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => drawChart(shown, pairs));
 });
 </script>
 </body>
