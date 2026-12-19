@@ -4,6 +4,9 @@
 OUTBOUND_DATE and RETURN_DATE can each list several dates, separated by commas.
 Every outbound and return pair is checked and alerted on separately.
 
+The trip can also be set in config.json (CONFIG_FILE), which the page's "Change trip"
+form edits. Its settings take the place of the matching environment variables.
+
 MAX_DURATION_HOURS, MAX_STOPS and MAX_LAYOVER_HOURS limit which flights count.
 They apply to the outbound flight only: in a round-trip search, Google returns
 outbound flights, each priced as a full round trip with its cheapest return.
@@ -36,8 +39,44 @@ RETRIES = 2
 RETRY_DELAY = 10  # seconds
 
 
+# config.json keys and the settings they stand for.
+TRIP_FILE_KEYS = {
+    "origin": "ORIGIN", "destination": "DESTINATION",
+    "outbound_dates": "OUTBOUND_DATE", "return_dates": "RETURN_DATE",
+    "target_price": "TARGET_PRICE", "currency": "CURRENCY",
+    "max_duration_hours": "MAX_DURATION_HOURS", "max_stops": "MAX_STOPS",
+    "max_layover_hours": "MAX_LAYOVER_HOURS",
+}
+
+
 class FlightWatchError(Exception):
     """A problem worth showing to the user without a traceback."""
+
+
+def with_trip_file(env):
+    """The settings, with those in config.json (if there is one) in place of the variables."""
+    path = Path((env.get("CONFIG_FILE") or "").strip() or "config.json")
+    if not path.exists():
+        return env
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        raise FlightWatchError(f"{path} is not valid JSON") from None
+    if not isinstance(data, dict):
+        raise FlightWatchError(f"{path} must hold an object, such as {{\"origin\": \"SFO\"}}")
+    settings = dict(env)
+    for key, name in TRIP_FILE_KEYS.items():
+        if key not in data:
+            continue
+        value = data[key]
+        # null or [] clears the setting, so a limit or a return date can be taken off.
+        if value is None:
+            settings[name] = ""
+        elif isinstance(value, list):
+            settings[name] = ",".join(str(item) for item in value)
+        else:
+            settings[name] = str(value)
+    return settings
 
 
 def load_config(env):
@@ -417,7 +456,7 @@ def check_trip(config):
 
 def main():
     try:
-        run(os.environ)
+        run(with_trip_file(os.environ))
     except FlightWatchError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

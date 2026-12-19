@@ -262,5 +262,42 @@ class FlightWatchTest(unittest.TestCase):
         self.assertEqual(self.searches, [])
 
 
+    def test_trip_file_replaces_the_variables(self):
+        path = self.csv_path.parent.parent / "config.json"
+        path.write_text(json.dumps({
+            "origin": "YYZ", "destination": "EDI", "outbound_dates": ["2027-05-01", "2027-04-30"],
+            "return_dates": ["2027-05-08"], "target_price": 1000, "max_duration_hours": None,
+        }))
+        env = flight_watch.with_trip_file({**self.env, "CONFIG_FILE": str(path),
+                                           "MAX_DURATION_HOURS": "13"})
+        self.check(900, **env)
+        self.assertEqual([(q["departure_id"], q["arrival_id"], q["outbound_date"], q["return_date"])
+                          for q in self.searches],
+                         [("YYZ", "EDI", "2027-04-30", "2027-05-08"),
+                          ("YYZ", "EDI", "2027-05-01", "2027-05-08")])
+        self.assertEqual({r["limits"] for r in self.rows()}, {""})
+        self.assertEqual(len(self.alerts), 2)
+
+    def test_empty_return_dates_mean_one_way(self):
+        path = self.csv_path.parent.parent / "config.json"
+        path.write_text(json.dumps({"return_dates": []}))
+        env = flight_watch.with_trip_file({**self.env, "CONFIG_FILE": str(path),
+                                           "RETURN_DATE": "2027-03-20"})
+        self.check(500, **env)
+        self.assertNotIn("return_date", self.searches[0])
+
+    def test_no_trip_file_keeps_the_variables(self):
+        missing = str(self.csv_path.parent.parent / "none.json")
+        self.assertEqual(flight_watch.with_trip_file({**self.env, "CONFIG_FILE": missing})["ORIGIN"],
+                         "SFO")
+
+    def test_broken_trip_file_is_named(self):
+        path = self.csv_path.parent.parent / "config.json"
+        for text in ("{oops", "[1, 2]"):
+            path.write_text(text)
+            with self.subTest(text), self.assertRaisesRegex(flight_watch.FlightWatchError, "config.json"):
+                flight_watch.with_trip_file({**self.env, "CONFIG_FILE": str(path)})
+
+
 if __name__ == "__main__":
     unittest.main()

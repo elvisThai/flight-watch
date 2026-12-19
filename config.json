@@ -1,0 +1,11 @@
+{
+  "origin": "YYZ",
+  "destination": "EDI",
+  "outbound_dates": ["2027-04-30", "2027-05-01"],
+  "return_dates": ["2027-05-08", "2027-05-09"],
+  "target_price": 1000,
+  "currency": "CAD",
+  "max_duration_hours": 13,
+  "max_stops": null,
+  "max_layover_hours": null
+}
