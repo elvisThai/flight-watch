@@ -264,12 +264,35 @@ function drawChart(rows, pairs) {
   target.unshift({ x: first - pad, y: rows[0].target });
   target.push({ x: last + pad, y: rows[rows.length - 1].target });
 
+  // Where several pairs share a segment (same prices at both ends), each draws every
+  // nth dash so the segment shows as stripes of all their colours instead of one line.
+  const priceAt = pairs.map(p => new Map(p.rows.map(r => [r.x, r.price])));
+  const DASH = 6;
+  const sharing = ctx => {
+    const own = pairs[ctx.datasetIndex].rows;
+    const [a, b] = [own[ctx.p0DataIndex], own[ctx.p1DataIndex]];
+    return priceAt.map((m, j) => m.get(a.x) === a.price && m.get(b.x) === b.price ? j : -1)
+      .filter(j => j >= 0);
+  };
+  const segment = {
+    borderDash: ctx => {
+      const n = sharing(ctx).length;
+      return n > 1 ? [DASH, DASH * (n - 1)] : undefined;
+    },
+    borderDashOffset: ctx => {
+      const group = sharing(ctx);
+      return group.length > 1 ? DASH * group.indexOf(ctx.datasetIndex) : undefined;
+    },
+    borderCapStyle: ctx => sharing(ctx).length > 1 ? 'butt' : undefined,
+    borderWidth: ctx => sharing(ctx).length > 1 ? 3 : undefined,
+  };
+
   const lines = pairs.map((p, i) => {
     const hue = color(`series-${i + 1}`);
     const pick = (yes, no) => p.rows.map(r => r.alerted ? yes : no);
     return {
       label: pairName(p.rows[0]), rows: p.rows, data: p.rows.map(r => ({ x: r.x, y: r.price })),
-      borderColor: hue, borderWidth: 2, borderJoinStyle: 'round', borderCapStyle: 'round',
+      borderColor: hue, borderWidth: 2, borderJoinStyle: 'round', borderCapStyle: 'round', segment,
       pointStyle: pick('rectRot', 'circle'), pointRadius: pick(8, dots), pointHoverRadius: pick(10, 6),
       pointBackgroundColor: hue, pointBorderColor: color('surface'), pointBorderWidth: 2,
       pointHoverBorderColor: color('surface'),
