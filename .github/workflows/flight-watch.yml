@@ -4,6 +4,10 @@ on:
   schedule:
     - cron: "17 */12 * * *"
   workflow_dispatch:
+  # Check the new trip right away when it's changed on the page (or in config.json).
+  push:
+    branches: [main]
+    paths: [config.json]
 
 permissions:
   contents: write
@@ -23,6 +27,7 @@ jobs:
           ref: ${{ github.ref_name }}
 
       - name: Check the price
+        # config.json, when there is one, sets the trip in place of the variables below.
         env:
           SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}

@@ -21,6 +21,25 @@ length and layovers.
 > This repo is public, so anyone can see your route, dates, target and price
 > history. Keep the API key and ntfy topic in secrets, never in a file here.
 
+## Change the trip from the page
+
+Tap **Change trip** on the price chart page to pick new airports, dates, alert price,
+currency or flight limits. Saving writes them to `config.json` here, and a check of the
+new trip starts within a minute or two. The page shows it a few minutes later.
+
+The first time, the page asks for a GitHub token so it can save:
+
+1. Open [new fine-grained token](https://github.com/settings/personal-access-tokens/new).
+2. Under **Repository access**, choose **Only select repositories** and pick `flight-watch`.
+3. Under **Permissions > Repository permissions**, set **Contents** to **Read and write**.
+4. Create it and paste it into the page. It's kept in that browser only. **Forget it**
+   removes it.
+
+Without a token, **Edit on GitHub instead** opens `config.json` in GitHub's editor.
+
+The page shows how many searches a month the trip will use. Each date pair is about
+60 searches, and each saved change starts one extra check.
+
 ## Setup
 
 ### 1. Get a SerpApi key
@@ -48,7 +67,8 @@ In the repo, go to **Settings > Secrets and variables > Actions**.
 | `SERPAPI_KEY` | Your SerpApi key |
 | `NTFY_TOPIC` | Your topic name, or a full URL if you run your own ntfy server |
 
-**Variables** tab:
+**Variables** tab (or skip these and set the trip in `config.json`, which takes their
+place once it exists):
 
 | Name | Required | Example |
 |---|---|---|
@@ -118,7 +138,7 @@ python3 -m unittest -v
 
 ## Good to know
 
-- To watch another trip, change the variables. Old rows stay in the CSV, and the
+- To watch another trip, use **Change trip** on the page or edit `config.json`. Old rows stay in the CSV, and the
   page shows the date pairs from the latest check, up to 4 of them.
 - The schedule is in `.github/workflows/flight-watch.yml`. Checking more often uses
   more searches.
