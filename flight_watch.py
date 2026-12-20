@@ -390,9 +390,6 @@ def describe_flight(details):
 
 
 def send_alert(config, price, details):
-    topic = config["topic"]
-    if not topic.startswith(("https://", "http://")):
-        topic = "https://ntfy.sh/" + urllib.parse.quote(topic, safe="")
     dates = config["outbound_date"]
     dates += f" to {config['return_date']}" if config["return_date"] else " (one way)"
     route = f"{config['origin']} to {config['destination']}"
@@ -408,6 +405,28 @@ def send_alert(config, price, details):
             f"below your target of {config['currency']} {config['target']:,.12g}.")
     if details:
         body += "\n" + describe_flight(details)
+    notify(config, headers, body)
+
+
+def send_trip_changed(config, prices):
+    """One notification after the trip is changed, with the new trip's cheapest price."""
+    trip, price = min(prices, key=lambda p: p[1])
+    route = f"{config['origin']} to {config['destination']}"
+    currency = config["currency"]
+    headers = {"Title": f"Trip changed: {route}", "Tags": "airplane", "User-Agent": "flight-watch"}
+    if config["page_url"]:
+        headers["Click"] = config["page_url"]
+    count = len(config["trips"])
+    body = (f"Now watching {route}, {count} date {'pair' if count == 1 else 'pairs'}.\n"
+            f"Cheapest now {currency} {price:,.12g} ({describe(trip)}).\n"
+            f"You'll get an alert below {currency} {config['target']:,.12g}.")
+    notify(config, headers, body)
+
+
+def notify(config, headers, body):
+    topic = config["topic"]
+    if not topic.startswith(("https://", "http://")):
+        topic = "https://ntfy.sh/" + urllib.parse.quote(topic, safe="")
     try:
         # Never include the topic in errors: anyone who knows it can read the alerts.
         request = urllib.request.Request(topic, data=body.encode("utf-8"),
@@ -422,20 +441,27 @@ def send_alert(config, price, details):
 
 def run(env):
     config = load_config(env)
-    failures = []
+    failures, prices = [], []
     for outbound, back in config["trips"]:
         trip = {**config, "outbound_date": outbound, "return_date": back}
         try:
-            check_trip(trip)
+            check_trip(trip, prices)
         except FlightWatchError as error:
             failures.append(f"{describe(trip)}: {error}")
+    # TRIP_CHANGED is set by the workflow when it runs because config.json changed.
+    if (env.get("TRIP_CHANGED") or "").strip().lower() == "true" and prices:
+        try:
+            send_trip_changed(config, prices)
+        except FlightWatchError as error:
+            failures.append(f"Trip changed notification: {error}")
     # Report every failed pair together, after the others have been checked and saved.
     if failures:
         raise FlightWatchError("\n".join(failures))
 
 
-def check_trip(config):
+def check_trip(config, prices):
     price, details = cheapest(fetch_results(config), config)
+    prices.append((config, price))
     alert = should_alert(price, config["target"], last_alerted_price(config))
 
     failure = None

@@ -41,6 +41,8 @@ jobs:
           MAX_STOPS: ${{ vars.MAX_STOPS }}
           MAX_LAYOVER_HOURS: ${{ vars.MAX_LAYOVER_HOURS }}
           PAGE_URL: ${{ vars.PAGE_URL }}
+          # Sends a "Trip changed" notification when this run is for a new trip.
+          TRIP_CHANGED: ${{ github.event_name == 'push' }}
         run: python3 flight_watch.py
 
       - name: Save the price history

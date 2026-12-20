@@ -299,5 +299,22 @@ class FlightWatchTest(unittest.TestCase):
                 flight_watch.with_trip_file({**self.env, "CONFIG_FILE": str(path)})
 
 
+    def test_trip_changed_notification(self):
+        self.results = lambda q: {"best_flights": [{"price": 600 if q["outbound_date"] == "2027-03-15" else 650}]}
+        self.check(OUTBOUND_DATE="2027-03-14,2027-03-15", TRIP_CHANGED="true")
+        self.assertEqual(len(self.alerts), 1)
+        note = self.alerts[0]
+        self.assertEqual(note.get_header("Title"), "Trip changed: SFO to NRT")
+        body = note.data.decode()
+        self.assertIn("2 date pairs", body)
+        self.assertIn("Cheapest now USD 600 (Mar 15, one way)", body)
+        self.assertIn("below USD 450", body)
+
+    def test_no_trip_changed_notification_on_scheduled_runs(self):
+        self.check(600, TRIP_CHANGED="false")
+        self.check(600)
+        self.assertEqual(self.alerts, [])
+
+
 if __name__ == "__main__":
     unittest.main()
