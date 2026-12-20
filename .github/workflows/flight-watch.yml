@@ -4,7 +4,8 @@ on:
   schedule:
     - cron: "17 */12 * * *"
   workflow_dispatch:
-  # Check the new trip right away when it's changed on the page (or in config.json).
+  # Check the new trip right away when config.json is edited by hand on GitHub.
+  # (The Change trip workflow checks the price itself.)
   push:
     branches: [main]
     paths: [config.json]

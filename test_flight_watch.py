@@ -316,5 +316,63 @@ class FlightWatchTest(unittest.TestCase):
         self.assertEqual(self.alerts, [])
 
 
+
+class ChangeTripTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "config.json"
+        self.path.write_text(json.dumps({
+            "origin": "YYZ", "destination": "EDI", "outbound_dates": ["2099-04-30"],
+            "return_dates": ["2099-05-08"], "target_price": 1000, "currency": "CAD",
+            "max_duration_hours": 13, "max_stops": None, "max_layover_hours": None,
+        }))
+        self.env = {"CONFIG_FILE": str(self.path), "ORIGIN": "SFO"}
+
+    def change(self, **answers):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            trip = flight_watch.change_trip({**self.env, **{f"NEW_{k}": v for k, v in answers.items()}})
+        self.output = output.getvalue()
+        self.assertEqual(json.loads(self.path.read_text()), trip)
+        return trip
+
+    def test_blank_answers_keep_the_trip(self):
+        trip = self.change(ORIGIN="", DESTINATION="  ")
+        self.assertEqual((trip["origin"], trip["outbound_dates"], trip["max_duration_hours"]),
+                         ("YYZ", ["2099-04-30"], 13))
+
+    def test_answers_replace_the_trip(self):
+        trip = self.change(ORIGIN="yhm", DESTINATION="gla", OUTBOUND_DATE="2099-05-02, 2099-05-01",
+                           RETURN_DATE="2099-05-10,2099-05-11", TARGET_PRICE="899.5",
+                           CURRENCY="usd", MAX_STOPS="0", MAX_LAYOVER_HOURS="2.5")
+        self.assertEqual(trip, {
+            "origin": "YHM", "destination": "GLA", "outbound_dates": ["2099-05-01", "2099-05-02"],
+            "return_dates": ["2099-05-10", "2099-05-11"], "target_price": 899.5, "currency": "USD",
+            "max_duration_hours": 13, "max_stops": 0, "max_layover_hours": 2.5,
+        })
+        self.assertIn("Now watching YHM to GLA, leaving May 1 or May 2, returning May 10 or May 11", self.output)
+
+    def test_none_clears_return_and_limits(self):
+        trip = self.change(RETURN_DATE="none", MAX_DURATION_HOURS="NONE")
+        self.assertEqual((trip["return_dates"], trip["max_duration_hours"]), ([], None))
+        self.assertIn("one way", self.output)
+
+    def test_starts_from_the_variables_without_a_file(self):
+        self.path.unlink()
+        trip = self.change(DESTINATION="NRT", OUTBOUND_DATE="2099-03-14", TARGET_PRICE="450")
+        self.assertEqual((trip["origin"], trip["return_dates"], trip["currency"]), ("SFO", [], "USD"))
+
+    def test_bad_answers_are_named_and_change_nothing(self):
+        before = self.path.read_text()
+        for name, value in (("ORIGIN", "YY"), ("ORIGIN", "none"), ("DESTINATION", "YYZ"),
+                            ("DESTINATION", "ED1"), ("OUTBOUND_DATE", "2020-01-01"),
+                            ("OUTBOUND_DATE", "next week"), ("TARGET_PRICE", "cheap"),
+                            ("MAX_STOPS", "1.5"), ("RETURN_DATE", "2099-01-01")):
+            with self.subTest(name=name, value=value), \
+                    self.assertRaisesRegex(flight_watch.FlightWatchError, name.split("_")[0]):
+                flight_watch.change_trip({**self.env, f"NEW_{name}": value})
+        self.assertEqual(self.path.read_text(), before)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,24 +21,23 @@ length and layovers.
 > This repo is public, so anyone can see your route, dates, target and price
 > history. Keep the API key and ntfy topic in secrets, never in a file here.
 
-## Change the trip from the page
+## Change the trip
 
-Tap **Change trip** on the price chart page to pick new airports, dates, alert price,
-currency or flight limits. Saving writes them to `config.json` here, and a check of the
-new trip starts within a minute or two. The page shows it a few minutes later.
+Tap **Change trip** on the price chart page, or go to **Actions > Change trip > Run
+workflow** on GitHub or in the GitHub app. Fill in only what you want to change:
 
-The first time, the page asks for a GitHub token so it can save:
+- Leave a box blank to keep what's there now.
+- Dates look like `2027-04-30`. Separate several with commas.
+- Type `none` under **Returning** for one way, or under a limit to drop it.
 
-1. Open [new fine-grained token](https://github.com/settings/personal-access-tokens/new).
-2. Under **Repository access**, choose **Only select repositories** and pick `flight-watch`.
-3. Under **Permissions > Repository permissions**, set **Contents** to **Read and write**.
-4. Create it and paste it into the page. It's kept in that browser only. **Forget it**
-   removes it.
+Press **Run workflow**. Within a minute or two, the new trip is saved in `config.json`
+and its price is checked. Your phone then gets a **Trip changed** notification with the
+cheapest price, and the page shows the new trip a few minutes later. If an answer is
+wrong, such as a date in the past, the run fails, nothing is changed, and the run's page
+says why.
 
-Without a token, **Edit on GitHub instead** opens `config.json` in GitHub's editor.
-
-The page shows how many searches a month the trip will use. Each date pair is about
-60 searches, and each saved change starts one extra check.
+Only people who can change this repo can run it. Each date pair uses about 60 searches
+a month, and each change uses one extra search per date pair.
 
 ## Setup
 

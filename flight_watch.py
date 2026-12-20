@@ -4,8 +4,9 @@
 OUTBOUND_DATE and RETURN_DATE can each list several dates, separated by commas.
 Every outbound and return pair is checked and alerted on separately.
 
-The trip can also be set in config.json (CONFIG_FILE), which the page's "Change trip"
-form edits. Its settings take the place of the matching environment variables.
+The trip can also be set in config.json (CONFIG_FILE). Its settings take the place of
+the matching environment variables. "flight_watch.py change-trip", run by the Change
+trip workflow, writes it from NEW_ORIGIN, NEW_OUTBOUND_DATE and so on.
 
 MAX_DURATION_HOURS, MAX_STOPS and MAX_LAYOVER_HOURS limit which flights count.
 They apply to the outbound flight only: in a round-trip search, Google returns
@@ -55,7 +56,7 @@ class FlightWatchError(Exception):
 
 def with_trip_file(env):
     """The settings, with those in config.json (if there is one) in place of the variables."""
-    path = Path((env.get("CONFIG_FILE") or "").strip() or "config.json")
+    path = trip_file_path(env)
     if not path.exists():
         return env
     try:
@@ -480,8 +481,72 @@ def check_trip(config, prices):
         raise failure
 
 
-def main():
+def trip_file_path(env):
+    return Path((env.get("CONFIG_FILE") or "").strip() or "config.json")
+
+
+def change_trip(env):
+    """Write config.json from the Change trip form (NEW_* settings) and return the new trip.
+
+    A blank answer keeps the current setting. "none" clears the return dates (one way)
+    or a limit.
+    """
+    settings = with_trip_file(env)
+    for name in TRIP_FILE_KEYS.values():
+        new = (env.get("NEW_" + name) or "").strip()
+        if new.lower() == "none":
+            if name in REQUIRED:
+                raise FlightWatchError(f"{name} can't be none")
+            settings[name] = ""
+        elif new:
+            settings[name] = new
+
+    # Check the new trip the same way a price check would, before saving it.
+    config = load_config({**settings, "SERPAPI_KEY": "-", "NTFY_TOPIC": "-"})
+    for name in ("ORIGIN", "DESTINATION"):
+        code = settings[name].strip().upper()
+        if len(code) != 3 or not code.isalpha():
+            raise FlightWatchError(f"{name} must be a 3-letter airport code, such as YYZ")
+        settings[name] = code
+    if settings["ORIGIN"] == settings["DESTINATION"]:
+        raise FlightWatchError("ORIGIN and DESTINATION are the same airport")
+    today = datetime.now(timezone.utc).date().isoformat()
+    if any(out < today for out, _ in config["trips"]):
+        raise FlightWatchError("OUTBOUND_DATE must be today or later")
+
+    def number(name):
+        value = (settings.get(name) or "").strip()
+        if not value:
+            return None
+        value = float(value)
+        return int(value) if value == int(value) else value
+
+    trip = {
+        "origin": settings["ORIGIN"],
+        "destination": settings["DESTINATION"],
+        "outbound_dates": sorted({out for out, _ in config["trips"]}),
+        "return_dates": sorted({back for _, back in config["trips"] if back}),
+        "target_price": number("TARGET_PRICE"),
+        "currency": config["currency"],
+        "max_duration_hours": number("MAX_DURATION_HOURS"),
+        "max_stops": number("MAX_STOPS"),
+        "max_layover_hours": number("MAX_LAYOVER_HOURS"),
+    }
+    trip_file_path(env).write_text(json.dumps(trip, indent=2) + "\n", encoding="utf-8")
+    back = trip["return_dates"]
+    print(f"Now watching {trip['origin']} to {trip['destination']}, leaving "
+          f"{' or '.join(map(short_date, trip['outbound_dates']))}"
+          + (f", returning {' or '.join(map(short_date, back))}" if back else ", one way")
+          + f". Alert below {trip['currency']} {trip['target_price']:,}.")
+    return trip
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
     try:
+        if argv[:1] == ["change-trip"]:
+            change_trip(os.environ)
+            return 0
         run(with_trip_file(os.environ))
     except FlightWatchError as error:
         print(f"Error: {error}", file=sys.stderr)

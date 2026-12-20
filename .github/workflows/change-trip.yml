@@ -1,0 +1,111 @@
+name: Change trip
+
+# Run it from Actions > Change trip > Run workflow, on github.com or in the GitHub app.
+# Leave a box blank to keep what's there now. Type "none" to go one way or drop a limit.
+on:
+  workflow_dispatch:
+    inputs:
+      origin:
+        description: "From: airport code, like YYZ"
+        type: string
+        required: false
+      destination:
+        description: "To: airport code, like EDI"
+        type: string
+        required: false
+      outbound_dates:
+        description: "Leaving: dates like 2027-04-30, 2027-05-01"
+        type: string
+        required: false
+      return_dates:
+        description: "Returning: dates like 2027-05-08 (none = one way)"
+        type: string
+        required: false
+      target_price:
+        description: "Alert me below this price, like 1000"
+        type: string
+        required: false
+      currency:
+        description: "Currency, like CAD"
+        type: string
+        required: false
+      max_duration_hours:
+        description: "Outbound flight: max hours (none = no limit)"
+        type: string
+        required: false
+      max_stops:
+        description: "Outbound flight: max stops, 0 = nonstop (none = no limit)"
+        type: string
+        required: false
+      max_layover_hours:
+        description: "Outbound flight: max layover hours (none = no limit)"
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+# The same group as the price checks, so the two never save at the same time.
+concurrency:
+  group: flight-watch
+  cancel-in-progress: false
+
+jobs:
+  change:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Save the new trip
+        id: trip
+        # The answers go in as settings, never into the script itself.
+        env:
+          NEW_ORIGIN: ${{ inputs.origin }}
+          NEW_DESTINATION: ${{ inputs.destination }}
+          NEW_OUTBOUND_DATE: ${{ inputs.outbound_dates }}
+          NEW_RETURN_DATE: ${{ inputs.return_dates }}
+          NEW_TARGET_PRICE: ${{ inputs.target_price }}
+          NEW_CURRENCY: ${{ inputs.currency }}
+          NEW_MAX_DURATION_HOURS: ${{ inputs.max_duration_hours }}
+          NEW_MAX_STOPS: ${{ inputs.max_stops }}
+          NEW_MAX_LAYOVER_HOURS: ${{ inputs.max_layover_hours }}
+          # The starting point when there's no config.json yet.
+          ORIGIN: ${{ vars.ORIGIN }}
+          DESTINATION: ${{ vars.DESTINATION }}
+          OUTBOUND_DATE: ${{ vars.OUTBOUND_DATE }}
+          RETURN_DATE: ${{ vars.RETURN_DATE }}
+          TARGET_PRICE: ${{ vars.TARGET_PRICE }}
+          CURRENCY: ${{ vars.CURRENCY }}
+          MAX_DURATION_HOURS: ${{ vars.MAX_DURATION_HOURS }}
+          MAX_STOPS: ${{ vars.MAX_STOPS }}
+          MAX_LAYOVER_HOURS: ${{ vars.MAX_LAYOVER_HOURS }}
+        # bash here stops on a failed save even though the output is also copied to the run page.
+        shell: bash
+        run: python3 flight_watch.py change-trip | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the new trip's price
+        env:
+          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          PAGE_URL: ${{ vars.PAGE_URL }}
+          # Sends the "Trip changed" notification with the new trip's cheapest price.
+          TRIP_CHANGED: "true"
+        run: python3 flight_watch.py
+
+      - name: Save the trip and its price
+        # Also when the price check failed, so the new trip is kept.
+        if: ${{ !cancelled() && steps.trip.outcome == 'success' }}
+        run: |
+          git add config.json data/prices.csv
+          if git diff --cached --quiet; then
+            echo "Nothing new to save."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Change trip"
+          git pull --rebase
+          git push
