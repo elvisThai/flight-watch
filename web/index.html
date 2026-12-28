@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>flight-watch</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>✈️</text></svg>">
+<link rel="stylesheet" href="/style.css">
+<script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.5.0/dist/chart.umd.min.js"
+  integrity="sha384-XcdcwHqIPULERb2yDEM4R0XaQKU3YnDsrTmjACBZyfdVVqjh6xQ4/DCMd7XLcA6Y" crossorigin="anonymous"></script>
+<script defer src="/app.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <strong>flight-watch</strong>
+    <button id="open-settings">Settings</button>
+    <button id="add-trip" class="primary">Add trip</button>
+  </header>
+  <p id="offline" class="banner" role="alert" hidden>flight-watch isn't running, so prices aren't being checked. Start it again with <code>python3 app.py</code>.</p>
+  <p id="no-key" class="banner" hidden>Checks start once you add a SerpApi key. <button id="add-key">Add key</button></p>
+  <nav id="trips" aria-label="Trips"></nav>
+  <p id="empty" class="empty" hidden>No trips yet. Add one to start tracking its price.</p>
+
+  <section id="trip" hidden>
+    <div class="title">
+      <h1 id="route"></h1>
+      <div class="actions">
+        <button id="check">Check now</button>
+        <button id="edit">Edit</button>
+        <button id="pause"></button>
+        <button id="delete">Delete</button>
+      </div>
+    </div>
+    <p class="note" id="summary"></p>
+    <div id="errors" class="banner" hidden></div>
+    <p id="waiting" class="empty" hidden></p>
+    <div id="prices" hidden>
+      <dl>
+        <div class="current"><dt id="current-label"></dt><dd><div class="value" id="current"></div><div class="note" id="versus"></div><div class="note" id="flight"></div></dd></div>
+        <div><dt>Lowest seen</dt><dd><div class="value" id="lowest"></div><div class="note" id="lowest-when"></div></dd></div>
+        <div><dt>Last checked</dt><dd><div class="value" id="checked"></div><div class="note" id="next-check"></div></dd></div>
+      </dl>
+      <div class="card">
+        <div class="legend" id="legend"></div>
+        <div class="plot"><canvas id="chart" role="img"></canvas></div>
+      </div>
+      <h2>Dates, cheapest first</h2>
+      <p class="note" id="pick-note">Tick up to 4 to compare on the chart.</p>
+      <div class="scroll"><table>
+        <thead><tr><th>Dates</th><th>Price now</th><th>Lowest</th><th>Outbound flight</th></tr></thead>
+        <tbody id="pairs"></tbody>
+      </table></div>
+      <details>
+        <summary>Show recent checks</summary>
+        <div class="scroll"><table>
+          <thead><tr><th>Checked</th><th>Dates</th><th>Price</th><th>Outbound flight</th><th>Target</th><th>Alert</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table></div>
+      </details>
+    </div>
+  </section>
+</main>
+
+<dialog id="trip-dialog" aria-labelledby="trip-heading">
+  <form id="trip-form" novalidate>
+    <h2 id="trip-heading">Add trip</h2>
+    <label>Name (optional)<input name="name" maxlength="80" placeholder="Spring in Edinburgh"></label>
+    <div class="two">
+      <div class="field"><label for="from-input">From</label><div class="airports" id="from"></div></div>
+      <div class="field"><label for="to-input">To</label><div class="airports" id="to"></div></div>
+    </div>
+    <p class="note">Add several airports to get the cheapest across all of them.</p>
+    <fieldset id="outbound"><legend>Departure dates</legend></fieldset>
+    <fieldset id="return"><legend>Return dates (leave empty for one way)</legend></fieldset>
+    <div class="two" id="nights">
+      <label>Fewest nights<input name="min_nights" type="number" min="0" step="1" placeholder="Any"></label>
+      <label>Most nights<input name="max_nights" type="number" min="0" step="1" placeholder="Any"></label>
+    </div>
+    <div class="two">
+      <label>Alert me below<input name="target" type="number" min="0" step="any" placeholder="No alerts"></label>
+      <label>Currency<input name="currency" maxlength="3" list="currencies" autocomplete="off" required></label>
+    </div>
+    <datalist id="currencies"><option>USD<option>CAD<option>EUR<option>GBP<option>AUD<option>NZD<option>JPY<option>CNY<option>HKD<option>SGD<option>INR<option>KRW<option>VND<option>THB<option>PHP<option>MXN<option>BRL<option>CHF<option>SEK<option>NOK<option>DKK<option>PLN<option>ZAR<option>AED</datalist>
+    <details id="more">
+      <summary>Passengers, cabin and flight limits</summary>
+      <div class="three">
+        <label>Adults<input name="adults" type="number" min="1" max="9" step="1"></label>
+        <label>Children<input name="children" type="number" min="0" max="8" step="1"></label>
+        <label>Cabin<select name="travel_class"><option value="economy">Economy</option><option value="premium">Premium economy</option><option value="business">Business</option><option value="first">First</option></select></label>
+      </div>
+      <div class="three">
+        <label>Longest flight (hours)<input name="max_hours" type="number" min="0" step="any" placeholder="Any"></label>
+        <label>Most stops<input name="max_stops" type="number" min="0" step="1" placeholder="Any"></label>
+        <label>Longest layover (hours)<input name="max_layover_hours" type="number" min="0" step="any" placeholder="Any"></label>
+      </div>
+      <p class="note">Flight limits apply to the outbound flight only.</p>
+    </details>
+    <label>Check every<select name="interval_hours"><option value="3">3 hours</option><option value="6">6 hours</option><option value="12">12 hours</option><option value="24">Day</option><option value="48">2 days</option><option value="168">Week</option></select></label>
+    <p class="note" id="usage" role="status"></p>
+    <p class="error" role="alert"></p>
+    <div class="buttons"><button type="button" class="cancel">Cancel</button><button class="primary">Save trip</button></div>
+  </form>
+</dialog>
+
+<dialog id="settings-dialog" aria-labelledby="settings-heading">
+  <form id="settings-form" novalidate>
+    <h2 id="settings-heading">Settings</h2>
+    <label>SerpApi key<input name="api_key" type="password" autocomplete="off" spellcheck="false"></label>
+    <p class="note">Needed to look up prices. Sign up at <a href="https://serpapi.com" target="_blank" rel="noreferrer">serpapi.com</a> and copy your key.</p>
+    <label>ntfy topic (optional)<input name="topic" autocomplete="off" spellcheck="false"></label>
+    <p class="note">For alerts on your phone. Install <a href="https://ntfy.sh" target="_blank" rel="noreferrer">ntfy</a> and subscribe to this same topic. Anyone who knows the name can read it, so make it hard to guess.</p>
+    <div class="inline"><button type="button" id="make-topic">Make up a topic</button><button type="button" id="test-alert">Send a test alert</button></div>
+    <p class="note" id="test-result" role="status"></p>
+    <p class="error" role="alert"></p>
+    <div class="buttons"><button type="button" class="cancel">Cancel</button><button class="primary">Save settings</button></div>
+  </form>
+</dialog>
+</body>
+</html>

@@ -1,127 +1,89 @@
 # flight-watch
 
-**Price chart:** https://elvisthai.github.io/flight-watch/
+Tracks flight prices from your own computer. Pick airports, dates and a target price in
+a page in your browser. It checks Google Flights on a schedule, charts the history and
+can send an alert to your phone when the price drops.
 
-Checks the price of a flight route twice a day, keeps the history in
-`data/prices.csv`, and sends a phone notification through [ntfy](https://ntfy.sh)
-when the price drops. `index.html` charts the history on GitHub Pages.
+Nothing is deployed and there's no account to make here. Your key, trips and prices stay
+in the `local/` folder on your computer, which git ignores.
 
-You get an alert only when the price is below your target **and** lower than the
-last price you were alerted about for the same route, dates and currency.
+## Start it
 
-You can give several departure and return dates. Every pair of them is checked and
-alerted on separately, and each pair gets its own line on the chart.
+You need [Python](https://www.python.org/downloads/) 3.9 or later and nothing else.
 
-Each price is the full round trip. You can skip outbound flights that are too long,
-have too many stops or have long layovers. Google returns the outbound flights, each
-priced with its cheapest return, so these limits don't apply to the return flight.
-The page and the alert show the outbound flight behind each price: airline, times,
-length and layovers.
+```sh
+git clone https://github.com/elvisThai/flight-watch.git
+```
 
-> This repo is public, so anyone can see your route, dates, target and price
-> history. Keep the API key and ntfy topic in secrets, never in a file here.
+```sh
+cd flight-watch
+```
 
-## Setup
+```sh
+python3 app.py
+```
 
-### 1. Get a SerpApi key
+On Windows, use `py app.py`. The page opens at <http://localhost:8000>. Then:
 
-Sign up at [serpapi.com](https://serpapi.com) and copy your API key. Each date
-pair uses one search per check, and it checks twice a day. That's about 60 searches
-a month per date pair, so 4 pairs use about 240. The free plan allows 250 a month,
-which leaves little room for manual test runs.
+1. **Add a SerpApi key.** Sign up at [serpapi.com](https://serpapi.com), copy your key
+   and paste it under **Settings**. The free plan has 250 searches a month.
+2. **Add a trip.** The first check starts right away.
+3. **Get alerts on your phone (optional).** Install [ntfy](https://ntfy.sh). Under
+   **Settings**, make up a topic, subscribe to the same topic in the app and send a test
+   alert.
 
-### 2. Set up the ntfy app
+Prices are checked only while `app.py` is running and the computer is awake. If a check
+was missed, it runs once the app is back.
 
-1. Install ntfy for [Android](https://play.google.com/store/apps/details?id=io.heckel.ntfy)
-   or [iPhone](https://apps.apple.com/app/ntfy/id1625396347).
-2. Subscribe to a topic with a long, hard-to-guess name, such as `flights-` plus
-   random characters. Anyone who knows the name can read and send messages on it.
+## What you can set for each trip
 
-### 3. Add secrets and variables
-
-In the repo, go to **Settings > Secrets and variables > Actions**.
-
-**Secrets** tab:
-
-| Name | Value |
+| Setting | Notes |
 |---|---|
-| `SERPAPI_KEY` | Your SerpApi key |
-| `NTFY_TOPIC` | Your topic name, or a full URL if you run your own ntfy server |
+| From, To | One or more airports each, searched together for the cheapest |
+| Departure dates | Single dates or a range |
+| Return dates | Same, or none for one way |
+| Fewest and most nights | Skips date pairs that make the trip too short or too long |
+| Alert me below | Leave empty to track the price without alerts |
+| Currency | Any 3-letter code Google Flights supports |
+| Passengers and cabin | Adults, children, economy to first |
+| Flight limits | Longest flight, most stops, longest layover (outbound flight only) |
+| Check every | 3 hours to a week |
 
-**Variables** tab:
+Every pair of departure and return dates is one search per check, so many dates use up
+searches quickly. The form shows how many a month your trips will use.
 
-| Name | Required | Example |
-|---|---|---|
-| `ORIGIN` | Yes | `SFO` |
-| `DESTINATION` | Yes | `NRT` |
-| `OUTBOUND_DATE` | Yes | `2027-04-30`, or several: `2027-04-30,2027-05-01` |
-| `TARGET_PRICE` | Yes | `450` |
-| `RETURN_DATE` | No | `2027-05-08,2027-05-09` (leave it out for one way) |
-| `CURRENCY` | No | `EUR` (default `USD`) |
-| `MAX_DURATION_HOURS` | No | `13`: skip outbound flights longer than this, layovers included |
-| `MAX_STOPS` | No | `1`: skip outbound flights with more stops (`0` for nonstop only) |
-| `MAX_LAYOVER_HOURS` | No | `4`: skip outbound flights with a longer layover |
-| `PAGE_URL` | No | Where tapping an alert goes (default: this repo's GitHub Pages site) |
+## Good to know
 
-Or use the GitHub CLI from this folder:
+- You get an alert only when the price is below your target **and** lower than the last
+  price you were alerted about for the same trip and dates.
+- For a round trip, the price is for the whole trip. Google returns the outbound flights,
+  each priced with its cheapest return, so the flight shown and the limits are for the
+  outbound flight.
+- Anyone who knows your ntfy topic can read your alerts, so use a hard-to-guess name.
+- Your key is stored unencrypted in `local/settings.json`. Don't share that file.
+- To move to another computer, copy the `local/` folder.
+- `data/prices.csv` is the history from when this ran on GitHub Actions. A new install
+  starts with a copy of it, and you only see it if you add the same trip.
 
-```sh
-gh secret set SERPAPI_KEY      # asks for the value
-gh secret set NTFY_TOPIC
-gh variable set ORIGIN --body SFO
-gh variable set DESTINATION --body NRT
-gh variable set OUTBOUND_DATE --body 2027-03-14
-gh variable set TARGET_PRICE --body 450
-```
+## Other ways to run it
 
-### 4. Turn on GitHub Pages
-
-Go to **Settings > Pages**, choose **Deploy from a branch**, then `main` and
-`/ (root)`. The page will be at `https://<your-username>.github.io/flight-watch/`
-(this one is at https://elvisthai.github.io/flight-watch/).
-
-GitHub rebuilds the site after each check saves a price, so new prices show up
-within a few minutes.
-
-### 5. Do a test run
-
-Go to **Actions > flight-watch > Run workflow**, or run `gh workflow run flight-watch`.
-When it finishes, there should be a new row in `data/prices.csv`.
-
-To test the notification too, set `TARGET_PRICE` very high for one run. Then set it
-back **and** delete that run's row from `data/prices.csv`. If you leave the row, you
-won't get another alert until the price drops below the one in it.
-
-## Run it locally
-
-Needs Python 3.9 or later and nothing else.
+Use another port, or don't open the browser:
 
 ```sh
-export SERPAPI_KEY=your-key
-export NTFY_TOPIC=your-topic
-export ORIGIN=SFO DESTINATION=NRT OUTBOUND_DATE=2027-03-14 TARGET_PRICE=450
-export PRICES_CSV=/tmp/prices.csv   # optional: keeps test rows out of data/prices.csv
-python3 flight_watch.py
+python3 app.py --port 8080 --no-browser
 ```
 
-See the page, then open <http://localhost:8000>:
+Check whatever is due and exit, for cron or Task Scheduler. Run it hourly, and not while
+the app is open:
 
 ```sh
-python3 -m http.server
+python3 app.py --once
 ```
 
-Run the tests, which make no network calls:
+Run the tests, which make no real searches:
 
 ```sh
 python3 -m unittest -v
 ```
 
-## Good to know
-
-- To watch another trip, change the variables. Old rows stay in the CSV, and the
-  page shows the date pairs from the latest check, up to 4 of them.
-- The schedule is in `.github/workflows/flight-watch.yml`. Checking more often uses
-  more searches.
-- After your departure date, turn the workflow off under **Actions > flight-watch >
-  ... > Disable workflow**. Otherwise its runs will start to fail.
-- GitHub can start scheduled runs late when it's busy.
+Airport names come from [OurAirports](https://ourairports.com/data/) (public domain).

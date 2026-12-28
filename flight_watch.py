@@ -1,121 +1,182 @@
-#!/usr/bin/env python3
-"""Check a flight route's price on Google Flights and alert via ntfy when it drops.
+"""Check flight prices on Google Flights and alert via ntfy when they drop.
 
-OUTBOUND_DATE and RETURN_DATE can each list several dates, separated by commas.
-Every outbound and return pair is checked and alerted on separately.
+This is the part that searches, picks a price, records it and alerts. app.py is what
+you run: it serves the page, keeps your settings and decides when to check.
 
-MAX_DURATION_HOURS, MAX_STOPS and MAX_LAYOVER_HOURS limit which flights count.
-They apply to the outbound flight only: in a round-trip search, Google returns
-outbound flights, each priced as a full round trip with its cheapest return.
+A "watch" is one trip to follow. It can list several airports, departure dates and
+return dates. The airports are searched together. Every pair of dates is checked and
+alerted on separately.
+
+The length, stop and layover limits apply to the outbound flight only: in a round-trip
+search, Google returns outbound flights, each priced as a full round trip with its
+cheapest return.
 """
 
 import csv
 import json
 import math
-import os
-import sys
+import re
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timezone
-from pathlib import Path
 
 SERPAPI_URL = "https://serpapi.com/search.json"
 FIELDS = ["checked_at", "origin", "destination", "outbound_date", "return_date",
           "currency", "price", "alerted", "target",
           # The outbound flight behind the price, and the limits it was chosen under.
           "airline", "flight_numbers", "departs", "arrives", "duration_min", "stops",
-          "layovers", "limits"]
-REQUIRED = ["SERPAPI_KEY", "NTFY_TOPIC", "ORIGIN", "DESTINATION", "OUTBOUND_DATE", "TARGET_PRICE"]
+          "layovers", "limits",
+          # The watch the price belongs to, who is flying, and the airports flown through.
+          "watch", "adults", "children", "travel_class", "route"]
+# Rows from before a column existed count as this.
+OLD_ROW = {"adults": "1", "children": "0", "travel_class": "economy"}
+CLASSES = {"economy": "1", "premium": "2", "business": "3", "first": "4"}
+MAX_PAIRS = 50
 TIMEOUT = 60
 # Google Flights sometimes returns nothing for a search that works moments later.
 # SerpApi keeps a search's answer for an hour, so retries ask it for a fresh search.
 NO_RESULTS = "hasn't returned any results"
 RETRIES = 2
 RETRY_DELAY = 10  # seconds
+CSV_LOCK = threading.Lock()
 
 
 class FlightWatchError(Exception):
     """A problem worth showing to the user without a traceback."""
 
 
-def load_config(env):
-    def get(name, default=""):
-        return (env.get(name) or "").strip() or default
-
-    missing = [name for name in REQUIRED if not get(name)]
-    if missing:
-        raise FlightWatchError("Missing required settings: " + ", ".join(missing))
-
-    try:
-        target = float(get("TARGET_PRICE"))
-    except ValueError:
-        target = math.nan
-    if not math.isfinite(target) or target <= 0:
-        raise FlightWatchError("TARGET_PRICE must be a positive number, such as 450")
-
-    outbound_dates = parse_dates("OUTBOUND_DATE", get("OUTBOUND_DATE"))
-    if not outbound_dates:
-        raise FlightWatchError("Missing required settings: OUTBOUND_DATE")
-    return_dates = parse_dates("RETURN_DATE", get("RETURN_DATE")) or [""]
-    trips = [(out, back) for out in outbound_dates for back in return_dates
-             if not back or back >= out]
-    if not trips:
-        raise FlightWatchError("Every RETURN_DATE is before every OUTBOUND_DATE")
-
-    max_hours = optional_number(get, "MAX_DURATION_HOURS")
-    max_stops = optional_number(get, "MAX_STOPS", whole=True)
-    max_layover = optional_number(get, "MAX_LAYOVER_HOURS")
-
-    return {
-        "max_minutes": None if max_hours is None else round(max_hours * 60),
-        "max_stops": max_stops,
-        "max_layover_minutes": None if max_layover is None else round(max_layover * 60),
-        "api_key": get("SERPAPI_KEY"),
-        "topic": get("NTFY_TOPIC"),
-        "origin": get("ORIGIN"),
-        "destination": get("DESTINATION"),
-        "trips": trips,
-        "currency": get("CURRENCY", "USD").upper(),
-        "target": target,
-        "csv_path": Path(get("PRICES_CSV", "data/prices.csv")),
-        "page_url": get("PAGE_URL") or pages_url(get("GITHUB_REPOSITORY")),
+def parse_watch(data):
+    """Check a watch's settings and return them tidied up, or explain what's wrong."""
+    if not isinstance(data, dict):
+        raise FlightWatchError("Expected a watch")
+    watch = {
+        "name": str(data.get("name") or "").strip()[:80],
+        "origins": airports("From", data.get("origins")),
+        "destinations": airports("To", data.get("destinations")),
+        "outbound_dates": dates("Departure dates", data.get("outbound_dates")),
+        "return_dates": dates("Return dates", data.get("return_dates")),
+        "min_nights": number(data, "min_nights", "Fewest nights", whole=True),
+        "max_nights": number(data, "max_nights", "Most nights", whole=True),
+        "adults": number(data, "adults", "Adults", whole=True, low=1, high=9, default=1),
+        "children": number(data, "children", "Children", whole=True, high=8, default=0),
+        "travel_class": data.get("travel_class") or "economy",
+        "currency": str(data.get("currency") or "USD").strip().upper(),
+        "target": number(data, "target", "Target price"),
+        "max_hours": number(data, "max_hours", "Longest flight"),
+        "max_stops": number(data, "max_stops", "Most stops", whole=True),
+        "max_layover_hours": number(data, "max_layover_hours", "Longest layover"),
+        "interval_hours": number(data, "interval_hours", "Hours between checks",
+                                 low=1, high=168, default=12),
     }
+    if not watch["origins"]:
+        raise FlightWatchError("Choose at least one airport to fly from")
+    if not watch["destinations"]:
+        raise FlightWatchError("Choose at least one airport to fly to")
+    if set(watch["origins"]) & set(watch["destinations"]):
+        raise FlightWatchError("The same airport is in both From and To")
+    if not watch["outbound_dates"]:
+        raise FlightWatchError("Add at least one departure date")
+    if watch["travel_class"] not in CLASSES:
+        raise FlightWatchError("Cabin must be economy, premium, business or first")
+    if not re.fullmatch("[A-Z]{3}", watch["currency"]):
+        raise FlightWatchError("Currency must be a 3-letter code, such as USD")
+    if watch["adults"] + watch["children"] > 9:
+        raise FlightWatchError("Google Flights allows up to 9 passengers")
+    pairs = len(date_pairs(watch))
+    if not pairs:
+        raise FlightWatchError("No return date fits: each is before you leave, "
+                               "or outside the nights you set")
+    if pairs > MAX_PAIRS:
+        raise FlightWatchError(f"That's {pairs} date pairs, and each one is a search. "
+                               f"The most is {MAX_PAIRS}, so remove some dates")
+    return watch
 
 
-def optional_number(get, name, whole=False):
-    """A setting that may be left blank. Zero is allowed only for whole numbers (nonstop)."""
-    value = get(name)
-    if not value:
-        return None
-    try:
-        number = float(value)
-    except ValueError:
-        number = math.nan
-    if not math.isfinite(number) or number < 0 or (whole and number != int(number)) \
-            or (not whole and number == 0):
-        kind = "a whole number, such as 1" if whole else "a positive number of hours, such as 13"
-        raise FlightWatchError(f"{name} must be {kind}")
-    return int(number) if whole else number
+def items(label, values):
+    if values is None:
+        return []
+    if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+        raise FlightWatchError(f"{label} must be a list")
+    return [v.strip() for v in values if v.strip()]
 
 
-def parse_dates(name, value):
-    """Comma-separated YYYY-MM-DD dates, in order and without repeats."""
-    dates = []
-    for part in value.split(","):
-        part = part.strip()
-        if not part:
-            continue
+def airports(label, values):
+    codes = list(dict.fromkeys(v.upper() for v in items(label, values)))
+    for code in codes:
+        if not re.fullmatch("[A-Z]{3}", code):
+            raise FlightWatchError(f"{label} must use 3-letter airport codes, such as SFO")
+    return codes
+
+
+def dates(label, values):
+    days = set(items(label, values))
+    for day in days:
         try:
-            datetime.strptime(part, "%Y-%m-%d")
-            date.fromisoformat(part)
+            datetime.strptime(day, "%Y-%m-%d")
+            date.fromisoformat(day)
         except ValueError:
-            raise FlightWatchError(f"{name} must be dates like 2027-03-14, "
-                                   "separated by commas") from None
-        if part not in dates:
-            dates.append(part)
-    return sorted(dates)
+            raise FlightWatchError(f"{label} must be dates like 2027-03-14") from None
+    return sorted(days)
+
+
+def number(data, key, label, whole=False, low=None, high=None, default=None):
+    """A number that may be left blank. Zero is allowed only for whole numbers (nonstop)."""
+    value = data.get(key)
+    if value is None or value == "":
+        return default
+    try:
+        result = math.nan if isinstance(value, bool) else float(value)
+    except (TypeError, ValueError):
+        result = math.nan
+    if not math.isfinite(result) or result < 0 or (whole and result != int(result)) \
+            or (not whole and result == 0):
+        raise FlightWatchError(f"{label} must be a {'whole' if whole else 'positive'} number")
+    if (low is not None and result < low) or (high is not None and result > high):
+        raise FlightWatchError(f"{label} must be " + (f"from {low} to {high}" if low is not None
+                                                      else f"{high} or less"))
+    return int(result) if result == int(result) else result
+
+
+def date_pairs(watch, today=""):
+    """Every (outbound, return) pair to search, leaving out departures before today."""
+    pairs = []
+    for out in watch["outbound_dates"]:
+        if out < today:
+            continue
+        for back in watch["return_dates"] or [""]:
+            if back:
+                nights = (date.fromisoformat(back) - date.fromisoformat(out)).days
+                if nights < (watch["min_nights"] or 0) or \
+                        (watch["max_nights"] is not None and nights > watch["max_nights"]):
+                    continue
+            pairs.append((out, back))
+    return pairs
+
+
+def trip_config(watch, outbound, back, api_key, topic, csv_path):
+    """Everything needed to check one date pair of a watch."""
+    minutes = lambda value: None if value is None else round(value * 60)
+    return {
+        "api_key": api_key,
+        "topic": topic,
+        "csv_path": csv_path,
+        "watch": watch["id"],
+        "origin": ",".join(watch["origins"]),
+        "destination": ",".join(watch["destinations"]),
+        "outbound_date": outbound,
+        "return_date": back,
+        "currency": watch["currency"],
+        "target": watch["target"],
+        "adults": str(watch["adults"]),
+        "children": str(watch["children"]),
+        "travel_class": watch["travel_class"],
+        "max_minutes": minutes(watch["max_hours"]),
+        "max_stops": watch["max_stops"],
+        "max_layover_minutes": minutes(watch["max_layover_hours"]),
+    }
 
 
 def short_date(value):
@@ -123,18 +184,13 @@ def short_date(value):
     return f"{day:%b} {day.day}"
 
 
+def describe_route(config):
+    return " to ".join(config[k].replace(",", "/") for k in ("origin", "destination"))
+
+
 def describe(trip):
     out = short_date(trip["outbound_date"])
     return f"{out} to {short_date(trip['return_date'])}" if trip["return_date"] else f"{out}, one way"
-
-
-def pages_url(repository):
-    """Turn "owner/repo" (set by GitHub Actions) into its GitHub Pages URL."""
-    owner, _, repo = repository.partition("/")
-    if not repo:
-        return ""
-    host = f"{owner.lower()}.github.io"
-    return f"https://{host}/" if repo.lower() == host else f"https://{host}/{repo}/"
 
 
 class NoResults(FlightWatchError):
@@ -160,6 +216,9 @@ def fetch_once(config, fresh=False):
         "currency": config["currency"],
         "hl": "en",
         "type": "1" if config["return_date"] else "2",
+        "adults": config["adults"],
+        "children": config["children"],
+        "travel_class": CLASSES[config["travel_class"]],
         "api_key": config["api_key"],
     }
     if config["return_date"]:
@@ -245,6 +304,8 @@ def flight_details(option):
              + (" overnight" if stop.get("overnight") else "")
              for stop in option.get("layovers") or [] if isinstance(stop.get("duration"), (int, float))]
     duration = option.get("total_duration")
+    airports = [(legs[0].get("departure_airport") or {}).get("id")]
+    airports += [(leg.get("arrival_airport") or {}).get("id") for leg in legs]
     return {
         "airline": " + ".join(airlines),
         "flight_numbers": ", ".join(leg["flight_number"] for leg in legs if leg.get("flight_number")),
@@ -253,6 +314,7 @@ def flight_details(option):
         "duration_min": str(int(duration)) if isinstance(duration, (int, float)) else "",
         "stops": str(len(legs) - 1),
         "layovers": "; ".join(stops),
+        "route": "-".join(airports) if all(airports) else "",
     }
 
 
@@ -274,22 +336,36 @@ def cheapest(results, config):
     return min(choices, key=lambda c: (c[0], not c[1]))
 
 
+def read_rows(path):
+    with CSV_LOCK:
+        if not path.exists():
+            return []
+        with path.open(newline="", encoding="utf-8") as file:
+            return list(csv.DictReader(file))
+
+
+def belongs(row, config):
+    """Whether a saved row is for this watch's search, whatever its dates.
+
+    Rows saved before watches existed have no watch, so they count for any that matches.
+    """
+    return (row.get("watch") or config["watch"]) == config["watch"] and all(
+        (row.get(key) or OLD_ROW.get(key)) == config[key]
+        for key in ("origin", "destination", "currency", "adults", "children", "travel_class"))
+
+
 def last_alerted_price(config):
-    """Most recent price alerted on for this exact route, dates and currency, or None."""
-    path = config["csv_path"]
-    if not path.exists():
-        return None
+    """Most recent price alerted on for this exact search and dates, or None."""
     last = None
-    keys = ("origin", "destination", "outbound_date", "return_date", "currency")
-    with path.open(newline="", encoding="utf-8") as file:
-        for row in csv.DictReader(file):
-            if row.get("alerted") == "true" and all(row.get(k) == config[k] for k in keys):
-                last = float(row["price"])
+    for row in read_rows(config["csv_path"]):
+        if row.get("alerted") == "true" and belongs(row, config) \
+                and all(row.get(k) == config[k] for k in ("outbound_date", "return_date")):
+            last = float(row["price"])
     return last
 
 
 def should_alert(price, target, last_alerted):
-    return price < target and (last_alerted is None or price < last_alerted)
+    return target is not None and price < target and (last_alerted is None or price < last_alerted)
 
 
 def upgrade_csv(path):
@@ -307,27 +383,29 @@ def upgrade_csv(path):
 
 def append_row(config, price, alerted, details):
     path = config["csv_path"]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    is_new = not path.exists() or path.stat().st_size == 0
-    if not is_new:
-        upgrade_csv(path)
-    with path.open("a", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, FIELDS, lineterminator="\n")
-        if is_new:
-            writer.writeheader()
-        writer.writerow({
-            "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "origin": config["origin"],
-            "destination": config["destination"],
-            "outbound_date": config["outbound_date"],
-            "return_date": config["return_date"],
-            "currency": config["currency"],
-            "price": f"{price:.12g}",
-            "alerted": "true" if alerted else "false",
-            "target": f"{config['target']:.12g}",
-            **details,
-            "limits": describe_limits(config),
-        })
+    with CSV_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        is_new = not path.exists() or path.stat().st_size == 0
+        if not is_new:
+            upgrade_csv(path)
+        with path.open("a", newline="", encoding="utf-8") as file:
+            writer = csv.DictWriter(file, FIELDS, lineterminator="\n")
+            if is_new:
+                writer.writeheader()
+            writer.writerow({
+                "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "origin": config["origin"],
+                "destination": config["destination"],
+                "outbound_date": config["outbound_date"],
+                "return_date": config["return_date"],
+                "currency": config["currency"],
+                "price": f"{price:.12g}",
+                "alerted": "true" if alerted else "false",
+                "target": "" if config["target"] is None else f"{config['target']:.12g}",
+                **details,
+                "limits": describe_limits(config),
+                **{key: config[key] for key in ("watch", "adults", "children", "travel_class")},
+            })
 
 
 def clock(value):
@@ -351,24 +429,20 @@ def describe_flight(details):
 
 
 def send_alert(config, price, details):
-    topic = config["topic"]
-    if not topic.startswith(("https://", "http://")):
-        topic = "https://ntfy.sh/" + urllib.parse.quote(topic, safe="")
     dates = config["outbound_date"]
     dates += f" to {config['return_date']}" if config["return_date"] else " (one way)"
-    route = f"{config['origin']} to {config['destination']}"
-    headers = {
-        "Title": f"{route}, {describe(config)}: {config['currency']} {price:,.12g}",
-        "Priority": "high",
-        "Tags": "airplane",
-        "User-Agent": "flight-watch",
-    }
-    if config["page_url"]:
-        headers["Click"] = config["page_url"]
+    route = describe_route(config)
     body = (f"{route}, {dates}\nNow {config['currency']} {price:,.12g}, "
             f"below your target of {config['currency']} {config['target']:,.12g}.")
     if details:
         body += "\n" + describe_flight(details)
+    notify(config["topic"], f"{route}, {describe(config)}: {config['currency']} {price:,.12g}", body)
+
+
+def notify(topic, title, body):
+    if not topic.startswith(("https://", "http://")):
+        topic = "https://ntfy.sh/" + urllib.parse.quote(topic, safe="")
+    headers = {"Title": title, "Priority": "high", "Tags": "airplane", "User-Agent": "flight-watch"}
     try:
         # Never include the topic in errors: anyone who knows it can read the alerts.
         request = urllib.request.Request(topic, data=body.encode("utf-8"),
@@ -381,23 +455,10 @@ def send_alert(config, price, details):
         raise FlightWatchError(f"Could not reach ntfy ({type(error).__name__})") from None
 
 
-def run(env):
-    config = load_config(env)
-    failures = []
-    for outbound, back in config["trips"]:
-        trip = {**config, "outbound_date": outbound, "return_date": back}
-        try:
-            check_trip(trip)
-        except FlightWatchError as error:
-            failures.append(f"{describe(trip)}: {error}")
-    # Report every failed pair together, after the others have been checked and saved.
-    if failures:
-        raise FlightWatchError("\n".join(failures))
-
-
 def check_trip(config):
     price, details = cheapest(fetch_results(config), config)
-    alert = should_alert(price, config["target"], last_alerted_price(config))
+    # With no ntfy topic yet, nothing is marked as alerted, so alerts start once there is one.
+    alert = bool(config["topic"]) and should_alert(price, config["target"], last_alerted_price(config))
 
     failure = None
     if alert:
@@ -409,20 +470,7 @@ def check_trip(config):
     # A failed alert is saved as not alerted, so the next run tries again.
     append_row(config, price, alert and failure is None, details)
     outcome = "alert failed" if failure else "alert sent" if alert else "no alert"
-    print(f"{config['origin']} to {config['destination']}, {describe(config)}: "
+    print(f"{describe_route(config)}, {describe(config)}: "
           f"{config['currency']} {price:,.12g} ({outcome})")
     if failure:
         raise failure
-
-
-def main():
-    try:
-        run(os.environ)
-    except FlightWatchError as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
