@@ -9,7 +9,6 @@ import argparse
 import json
 import os
 import plistlib
-import shutil
 import socket
 import subprocess
 import sys
@@ -51,10 +50,6 @@ class App:
         self.requested = set()
         self.running = None
         folder.mkdir(parents=True, exist_ok=True)
-        # Start from the history this repo recorded when it ran on GitHub Actions.
-        old = ROOT / "data" / "prices.csv"
-        if not self.csv_path.exists() and old.exists():
-            shutil.copyfile(old, self.csv_path)
         self.settings = {"api_key": "", "topic": "", "watches": []}
         if self.settings_path.exists():
             try:

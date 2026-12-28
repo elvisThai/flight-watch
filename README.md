@@ -82,8 +82,6 @@ searches quickly. The form shows how many a month your trips will use.
 - Anyone who knows your ntfy topic can read your alerts, so use a hard-to-guess name.
 - Your key is stored unencrypted in `local/settings.json`. Don't share that file.
 - To move to another computer, copy the `local/` folder.
-- `data/prices.csv` is the history from when this ran on GitHub Actions. A new install
-  starts with a copy of it, and you only see it if you add the same trip.
 
 ## Other ways to run it
 

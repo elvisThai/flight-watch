@@ -402,9 +402,9 @@ class AppTest(unittest.TestCase):
         self.assertEqual(len(self.searches), 2)
         self.assertEqual(again.find(watch_id)["origins"], ["YYZ"])
 
-    def test_starts_from_the_old_history(self):
-        (self.root / "data").mkdir()
-        (self.root / "data" / "prices.csv").write_text(
+    def test_reads_history_saved_before_the_newer_columns(self):
+        (self.root / "fresh").mkdir()
+        (self.root / "fresh" / "prices.csv").write_text(
             "checked_at,origin,destination,outbound_date,return_date,currency,price,alerted,target\n"
             "2026-12-18T02:09:30Z,YYZ,EDI,2027-04-30,2027-05-08,CAD,1078,false,1000\n")
         self.app = app.App(self.root / "fresh")
