@@ -8,7 +8,10 @@ as it's running. Settings and price history stay in the local/ folder, which git
 import argparse
 import json
 import os
+import plistlib
 import shutil
+import socket
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +37,7 @@ SEARCH_KEYS = ("origins", "destinations", "outbound_dates", "return_dates", "min
                "max_nights", "adults", "children", "travel_class", "currency", "max_hours",
                "max_stops", "max_layover_hours")
 MAX_BODY = 1_000_000
+LOGIN_ITEM = "local.flight-watch"
 
 
 class App:
@@ -326,14 +330,85 @@ def make_server(app, port):
     return Server(("127.0.0.1", port), type("AppHandler", (Handler,), {"app": app}))
 
 
+def start_at_login(port):
+    """Have macOS run the app in the background now and at every login."""
+    plist = login_item_path()
+    for name in ("Desktop", "Documents", "Downloads"):
+        if Path.home() / name in ROOT.parents:
+            raise FlightWatchError(
+                f"macOS doesn't let background apps read your {name} folder. Move the "
+                "flight-watch folder to your home folder, then run this again from there")
+    stop_login_item()
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            raise FlightWatchError(f"Port {port} is in use. If flight-watch is open in another "
+                                   "window, press Ctrl+C there, then run this again")
+    log = ROOT / "local" / "app.log"
+    log.parent.mkdir(exist_ok=True)
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    plist.write_bytes(plistlib.dumps({
+        "Label": LOGIN_ITEM,
+        "ProgramArguments": [sys.executable, str(ROOT / "app.py"), "--no-browser", "--port", str(port)],
+        "WorkingDirectory": str(ROOT),
+        "EnvironmentVariables": {"PYTHONUNBUFFERED": "1"},
+        "RunAtLoad": True,
+        "StandardOutPath": str(log),
+        "StandardErrorPath": str(log),
+    }))
+    result = subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)],
+                            capture_output=True, text=True)
+    if result.returncode:
+        plist.unlink()
+        raise FlightWatchError(f"macOS couldn't start it: {result.stderr.strip()}")
+    for _ in range(20):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        time.sleep(0.5)
+    raise FlightWatchError(f"It was set up but didn't start. The reason should be in {log}")
+
+
+def login_item_path():
+    if sys.platform != "darwin":
+        raise FlightWatchError("Starting at login is only set up for Mac so far")
+    return Path.home() / "Library" / "LaunchAgents" / f"{LOGIN_ITEM}.plist"
+
+
+def stop_login_item():
+    """Stop the background copy, if there is one, and don't start it at login any more."""
+    plist = login_item_path()
+    service = f"gui/{os.getuid()}/{LOGIN_ITEM}"
+    subprocess.run(["launchctl", "bootout", service], capture_output=True)
+    # It can take a moment to stop, and can't be set up again until it has.
+    for _ in range(20):
+        if subprocess.run(["launchctl", "print", service], capture_output=True).returncode:
+            break
+        time.sleep(0.5)
+    plist.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Watch flight prices from this computer.")
     parser.add_argument("--port", type=int, default=8000, help="default: 8000")
     parser.add_argument("--no-browser", action="store_true", help="don't open the page")
     parser.add_argument("--once", action="store_true",
                         help="check whatever is due, then exit (for cron or Task Scheduler)")
+    login = parser.add_mutually_exclusive_group()
+    login.add_argument("--start-at-login", action="store_true",
+                       help="Mac: run in the background now and at every login")
+    login.add_argument("--stop-at-login", action="store_true",
+                       help="Mac: stop the background copy and undo --start-at-login")
     args = parser.parse_args()
     try:
+        if args.start_at_login:
+            start_at_login(args.port)
+            print(f"flight-watch is running at http://localhost:{args.port} and will start "
+                  "by itself when you log in.\nYou can close this window.")
+            return 0
+        if args.stop_at_login:
+            stop_login_item()
+            print("flight-watch no longer runs in the background or starts when you log in.")
+            return 0
         app = App(ROOT / "local")
     except FlightWatchError as error:
         print(f"Error: {error}", file=sys.stderr)

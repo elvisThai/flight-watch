@@ -5,6 +5,7 @@ import csv
 import http.client
 import io
 import json
+import plistlib
 import tempfile
 import threading
 import unittest
@@ -409,6 +410,39 @@ class AppTest(unittest.TestCase):
         self.app = app.App(self.root / "fresh")
         self.assertEqual([r["price"] for r in self.app.history(self.add())], ["1078"])
         self.assertEqual(self.app.history(self.add(adults=2)), [])
+
+    def start_at_login(self, root, returncode=0):
+        """Run start_at_login on a pretend Mac. Returns the launchctl calls."""
+        calls = []
+
+        def launchctl(command, **_):
+            calls.append(command[1])
+            code = returncode if command[1] == "bootstrap" else 1  # Nothing is running yet.
+            return mock.Mock(returncode=code, stderr="nope")
+
+        with mock.patch("app.sys.platform", "darwin"), mock.patch("app.ROOT", root), \
+                mock.patch("app.Path.home", return_value=self.root), \
+                mock.patch("app.subprocess.run", launchctl), \
+                mock.patch("app.socket.socket") as probe:
+            # Free before the app starts, answering after.
+            probe.return_value.__enter__.return_value.connect_ex.side_effect = [1, 0]
+            app.start_at_login(8000)
+        return calls
+
+    def test_start_at_login(self):
+        folder = self.root / "flight-watch"
+        folder.mkdir()
+        self.assertEqual(self.start_at_login(folder), ["bootout", "print", "bootstrap"])
+        plist = self.root / "Library" / "LaunchAgents" / "local.flight-watch.plist"
+        item = plistlib.loads(plist.read_bytes())
+        self.assertTrue(item["RunAtLoad"])
+        self.assertEqual(item["ProgramArguments"][1:],
+                         [str(folder / "app.py"), "--no-browser", "--port", "8000"])
+        with self.assertRaisesRegex(flight_watch.FlightWatchError, "nope"):
+            self.start_at_login(folder, returncode=5)
+        self.assertFalse(plist.exists())
+        with self.assertRaisesRegex(flight_watch.FlightWatchError, "Documents folder"):
+            self.start_at_login(self.root / "Documents" / "flight-watch")
 
     def test_server(self):
         server = app.make_server(self.app, 0)

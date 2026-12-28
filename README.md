@@ -35,6 +35,26 @@ On Windows, use `py app.py`. The page opens at <http://localhost:8000>. Then:
 Prices are checked only while `app.py` is running and the computer is awake. If a check
 was missed, it runs once the app is back.
 
+### Start by itself on a Mac
+
+Keep the `flight-watch` folder in your home folder, not in Desktop, Documents or Downloads,
+because macOS blocks background apps from reading those. Stop the app if it's open, then
+run this once from the folder:
+
+```sh
+python3 app.py --start-at-login
+```
+
+It runs in the background from then on, with no window to keep open, and starts again
+whenever you log in. Its messages go to `local/app.log`. To undo it:
+
+```sh
+python3 app.py --stop-at-login
+```
+
+If checks fail with "Could not read from SerpApi (URLError)" and you installed Python from
+python.org, open **Applications > Python** and run **Install Certificates.command** once.
+
 ## What you can set for each trip
 
 | Setting | Notes |
