@@ -436,6 +436,9 @@ class AppTest(unittest.TestCase):
         plist = self.root / "Library" / "LaunchAgents" / "local.flight-watch.plist"
         item = plistlib.loads(plist.read_bytes())
         self.assertTrue(item["RunAtLoad"])
+        # Restarted after a crash only, and at most once a minute.
+        self.assertEqual(item["KeepAlive"], {"SuccessfulExit": False})
+        self.assertEqual(item["ThrottleInterval"], 60)
         self.assertEqual(item["ProgramArguments"][1:],
                          [str(folder / "app.py"), "--no-browser", "--port", "8000"])
         with self.assertRaisesRegex(flight_watch.FlightWatchError, "nope"):

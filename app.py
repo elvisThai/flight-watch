@@ -347,6 +347,10 @@ def start_at_login(port):
         "WorkingDirectory": str(ROOT),
         "EnvironmentVariables": {"PYTHONUNBUFFERED": "1"},
         "RunAtLoad": True,
+        # Start again after a crash, but not after a clean exit. A restart can't repeat a
+        # search, because each check saves its time before it searches.
+        "KeepAlive": {"SuccessfulExit": False},
+        "ThrottleInterval": 60,  # seconds, so something broken can't restart in a tight loop
         "StandardOutPath": str(log),
         "StandardErrorPath": str(log),
     }))

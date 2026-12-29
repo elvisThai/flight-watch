@@ -46,7 +46,8 @@ python3 app.py --start-at-login
 ```
 
 It runs in the background from then on, with no window to keep open, and starts again
-whenever you log in. Its messages go to `local/app.log`. To undo it:
+whenever you log in. If it crashes, it starts again within a minute, without repeating a
+search. Its messages go to `local/app.log`. To undo it:
 
 ```sh
 python3 app.py --stop-at-login
